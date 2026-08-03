@@ -1,0 +1,67 @@
+# Python caches and local environments
+**/__pycache__/
+*.py[cod]
+**/.pytest_cache/
+.pytest-tmp/
+**/.mypy_cache/
+**/.ruff_cache/
+.venv/
+
+# API player-list caches are local refresh artifacts, not source manifests.
+数据集/meta/list_*.json
+数据集/meta/refresh_failures.json
+数据集/meta/refresh_status.json
+数据集/meta/champions_queue_status.json
+venv/
+
+# Local credentials and experiment outputs
+**/.secrets/
+**/.env
+AverageJoe源码/checkpoints/
+AverageJoe源码/wandb/
+AverageJoe源码/online/
+AverageJoe源码/evals/eval_human_logs/
+AverageJoe源码/evals/eval_selfplay_logs/
+
+# Build products
+**/build/
+**/dist/
+**/*.egg-info/
+generals-bots模拟器/competition/agents/expander_rust/target/
+generals-bots模拟器/competition/agents/*/agent
+
+# IDE and OS files
+**/.vs/
+**/.idea/
+**/.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local WrmBot evaluation output
+wrmbot/runs/
+
+# Replay payloads are local research assets. Existing tracked files need a
+# separate release-branch cleanup; this prevents new payloads from being added.
+数据集/raw/
+数据集/decoded/
+
+# Lossless replay decoder output is reproducible local data, not source.
+数据集/decoded_lossless/
+数据集/meta/decode_failures.json
+
+# External model artifacts are never committed; keep only their provenance
+# manifest and reproducibility command in version control.
+**/checkpoints/
+**/*.ckpt
+**/*.safetensors
+**/*.npz
+**/*.pt
+**/*.pth
+
+# Replay converter scratch files
+replay工具/input.gior
+replay工具/output.gioreplay
+
+# Independent public repository staging tree. It has its own .git history.
+wrmbot-public/

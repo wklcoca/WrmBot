@@ -1,0 +1,199 @@
+{
+  "schema_version": 2,
+  "retrieved_at": "2026-07-31",
+  "client_asset": {
+    "page_url": "https://generals.io/",
+    "client_version": "v31.4.2",
+    "asset_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+    "asset_sha256": "14253d4479742a680c7fdaddda7176df547222153f4ebeaa5c8ccb5220243e10",
+    "size_bytes": 2271204,
+    "last_modified": "Thu, 18 Jun 2026 20:47:41 GMT",
+    "etag": "W/\"22a7e4-19edc7d525b\""
+  },
+  "history_status": {
+    "primary_text_available": true,
+    "official_dates_available": false,
+    "replay_format_mapping_available": false,
+    "decision": "pending_primary_boundary_mapping"
+  },
+  "rule_order": [
+    "turn_order",
+    "general_capture",
+    "growth",
+    "split",
+    "standard_1v1"
+  ],
+  "serialization_epoch": {
+    "legacy_formats": [11, 13, 14],
+    "v3_priority_formats": [15, 16, 18, 19],
+    "format_semantics": {
+      "11": "legacy_alternating",
+      "13": "legacy_alternating",
+      "14": "legacy_alternating",
+      "15": "v3_priority",
+      "16": "v3_priority_with_general_trade_events",
+      "18": "v3_priority_with_general_trade_and_stronghold_fields",
+      "19": "v3_priority_current_serialization"
+    },
+    "status": "official_bundle_static_mapping_confirmed_by_independent_state_oracle",
+    "evidence_ids": ["official-bundle-v31.4.2-capabilities"]
+  },
+  "ruleset_epoch": {
+    "candidate_epoch": "modern-standard-1v1-v3",
+    "formats": [15, 16, 18, 19],
+    "status": "confirmed",
+    "reason": "The bundle identifies client capability branches but does not provide historical effective dates for the replay-format windows."
+  },
+  "map_generation_epoch": {
+    "formats": [15, 16, 18, 19],
+    "status": "separate_from_ruleset",
+    "known_changes": ["spawn_fairness", "city_fairness"],
+    "evidence_ids": ["official-update-30.6.14", "official-update-30.9.0", "official-update-31.2.6"]
+  },
+  "superseded_reports": [
+    {
+      "report": "boundary-v16-old-v2.json",
+      "status": "superseded_wrong_year_and_circular_observation",
+      "reason": "The prior scan assumed the 2026 v16 gap contained the core rule transition and used serialized order to construct the observed state."
+    }
+  ],
+  "announcements": [
+    {
+      "id": "official-update-30.6.10",
+      "announcement_version": "30.6.10",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "First time selecting general each game when already selected will not trigger move-half.",
+      "excerpt_sha256": "6869cdf24c6a9b89cecddcabfed91670ffe05b7c06d09ba389507a3447b3cc78",
+      "observed_change": "input_half_move_guard",
+      "core_semantic_risk": "possible_split_input_change",
+      "rules": {
+        "turn_order": "unknown",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    },
+    {
+      "id": "official-update-30.6.14",
+      "announcement_version": "30.6.14",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "Spawn Fairness added to 1v1 ladder map generation.\nSpawn Fairness slider implemented in custom games. Only affects 1v1. Controls how unfair the amount of tiles around generals can be. 0.0 = Old spawn rules. 1.0 = extremely fair. 0.5 = reasonably fair.",
+      "excerpt_sha256": "b54869ca27799f5be8df19e84b0ca6f1e56c595ae13593c59bc8a034285142f7",
+      "observed_change": "spawn_generation_fairness",
+      "core_semantic_risk": "map_generation_only_unless_boundary_proves_otherwise",
+      "rules": {
+        "turn_order": "unknown",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    },
+    {
+      "id": "official-update-30.6.15",
+      "announcement_version": "30.6.15",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "1. Chase moves are given highest priority. You can catch any fleeing target in 1 move every time.\n2. Defensive moves are given next highest priority. (friendly->friendly movement). This means you will always beat an attacker to your general or city or ally general on the same move.\n3. Priority is then given in order from largest to smallest tile. (Should only affect things like general capture tiebreaks etc). Any move that attacks a general comes after all other moves.\n4. IN FUTURE general trades between two players on the same turn will be a tie, but this is not implemented yet. Probably April 2.\n5. Finally, in the 1/10,000 moves where everything above is a tie, move order will tiebreak on old priority.",
+      "excerpt_sha256": "2f814485fcac1acb715bd1507b6983d024d79e3abfc92f60b30295826f546284",
+      "observed_change": "same_turn_move_priority",
+      "core_semantic_risk": "core_turn_order_change",
+      "rules": {
+        "turn_order": "changed",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    },
+    {
+      "id": "official-update-30.9.0",
+      "announcement_version": "30.9.0",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "Seriously overhauled both City Fairness and Spawn Fairness to be substantially more fair at 0.5 (the ladder default).",
+      "excerpt_sha256": "aed04abeb9059f26a5098d199121a895a1f758cd2bd733856e6b150aa24e9123",
+      "observed_change": "city_and_spawn_generation_fairness",
+      "core_semantic_risk": "map_generation_only_unless_boundary_proves_otherwise",
+      "rules": {
+        "turn_order": "unknown",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    },
+    {
+      "id": "official-update-31.2.6",
+      "announcement_version": "31.2.6",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "City fairness reworked for 1v1 and 2-team games. Now substantially more fair.",
+      "excerpt_sha256": "f0fa433c103d57a3623f2656727d6db27bbf980c82e26e5f23b60b7a8d3b5fc2",
+      "observed_change": "city_generation_fairness",
+      "core_semantic_risk": "map_generation_only_unless_boundary_proves_otherwise",
+      "rules": {
+        "turn_order": "unknown",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    },
+    {
+      "id": "official-update-31.4.0",
+      "announcement_version": "31.4.0",
+      "source_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+      "announcement_date": null,
+      "date_status": "missing_official_date",
+      "excerpt": "Added Chess Clock, a configurable modifier in custom games that gives you more time to think about each move!",
+      "excerpt_sha256": "6f3e8e0d5c2218501165da49b3ff3acd146abe808822d4b001deae5f63d4fcac",
+      "observed_change": "custom_mode_chess_clock_and_special_tiles",
+      "core_semantic_risk": "custom_mode_only",
+      "rules": {
+        "turn_order": "unknown",
+        "general_capture": "unknown",
+        "growth": "unknown",
+        "split": "unknown",
+        "standard_1v1": "unknown"
+      },
+      "replay_format_mapping": "unverified"
+    }
+  ],
+  "replay_format_boundaries": [
+    {
+      "from_format": 15,
+      "to_format": 16,
+      "status": "unmapped",
+      "evidence_ids": ["official-update-30.6.14", "official-update-30.6.15"],
+      "reason": "The official bundle gives announcement versions but no effective dates or replay-format mapping."
+    },
+    {
+      "from_format": 16,
+      "to_format": 18,
+      "status": "unmapped",
+      "evidence_ids": ["official-update-30.9.0", "official-update-31.2.6"],
+      "reason": "The official bundle gives announcement versions but no effective dates or replay-format mapping."
+    },
+    {
+      "from_format": 18,
+      "to_format": 19,
+      "status": "unmapped",
+      "evidence_ids": ["official-update-31.2.6", "official-update-31.4.0"],
+      "reason": "The official bundle gives announcement versions but no effective dates or replay-format mapping."
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "snapshot": {
+    "page_url": "https://generals.io/",
+    "client_version": "v31.4.2",
+    "retrieved_at": "2026-07-31",
+    "asset_url": "https://generals.io/generals-main-prod-v31.4.2-1627209a.js",
+    "asset_sha256": "14253d4479742a680c7fdaddda7176df547222153f4ebeaa5c8ccb5220243e10",
+    "historical_boundaries_status": "pending_primary_boundary_mapping",
+    "historical_evidence_file": "replay-version-official-history.json",
+    "historical_evidence_sha256": "62db0064348cfdd57a1a3f779a4695395202d270135f6b2adb5ad9f817b7c0c1",
+    "historical_evidence_status": {
+      "primary_text_available": true,
+      "official_dates_available": false,
+      "replay_format_mapping_available": false
+    }
+  },
+  "sources": {
+    "official_homepage_2026-07-31": {
+      "url": "https://generals.io/",
+      "published": "2026-07-31",
+      "excerpt": "重做了 1v1 和双队伍对局的城市公平性\n新增 Tunnel（隧道）地块\n自定义游戏新增 Chess Clock Modifier",
+      "sha256": "468d1653e7408fcf027c0e02544c2f210db324657fc2efb49565c1b74aec8323",
+      "asset_sha256": "14253d4479742a680c7fdaddda7176df547222153f4ebeaa5c8ccb5220243e10"
+    }
+  },
+  "map_generation_boundaries": [],
+  "replay_format_boundaries": [
+    {"from_format": 15, "to_format": 16, "status": "unmapped", "reason": "Official bundle announcements have no effective dates or replay-format mapping."},
+    {"from_format": 16, "to_format": 18, "status": "unmapped", "reason": "Official bundle announcements have no effective dates or replay-format mapping."},
+    {"from_format": 18, "to_format": 19, "status": "unmapped", "reason": "Official bundle announcements have no effective dates or replay-format mapping."}
+  ],
+  "qualification_basis": {
+    "status": "confirmed_ruleset_epoch_with_unresolved_historical_dates",
+    "ruleset_epoch": "modern-standard-1v1-v3",
+    "official_asset_sha256": "14253d4479742a680c7fdaddda7176df547222153f4ebeaa5c8ccb5220243e10",
+    "semantic_oracle": {
+      "selection_sha256": "38ef8dac8c26130b052633e6fd366ed5b36d47d8252f165405d668e444168eea",
+      "replays": 140,
+      "decision_frames": 118358,
+      "semantic_divergences": 0,
+      "resolved_order_only": true
+    },
+    "map_epoch_policy": "v15_v16_v18_unknown_map_epoch; v19_current_validation_only"
+  },
+  "versions": {
+    "11": {"status": "replayable_gameplay_not_yet_audited", "semantic_compatibility": "unknown", "ruleset_epoch": "historical", "map_generation_epoch": "historical", "source_ids": [], "teacher_eligible": false},
+    "13": {"status": "replayable_gameplay_not_yet_audited", "semantic_compatibility": "unknown", "ruleset_epoch": "historical", "map_generation_epoch": "historical", "source_ids": [], "teacher_eligible": false},
+    "14": {"status": "historical_serialized_action_order", "semantic_compatibility": "unknown", "ruleset_epoch": "historical", "map_generation_epoch": "historical", "source_ids": [], "teacher_eligible": false},
+    "15": {"status": "current_teacher_format", "semantic_compatibility": "confirmed_semantically_compatible", "ruleset_epoch": "modern-standard-1v1-v3", "map_generation_epoch": "unknown_map_epoch", "source_ids": ["official_homepage_2026-07-31"], "teacher_eligible": true, "rules": {"turn_order": "same", "general_capture": "same", "growth": "same", "split": "same", "standard_1v1": "same"}},
+    "16": {"status": "current_teacher_format", "semantic_compatibility": "confirmed_semantically_compatible", "ruleset_epoch": "modern-standard-1v1-v3", "map_generation_epoch": "unknown_map_epoch", "source_ids": ["official_homepage_2026-07-31"], "teacher_eligible": true, "rules": {"turn_order": "same", "general_capture": "same", "growth": "same", "split": "same", "standard_1v1": "same"}},
+    "18": {"status": "current_teacher_format", "semantic_compatibility": "confirmed_semantically_compatible", "ruleset_epoch": "modern-standard-1v1-v3", "map_generation_epoch": "unknown_map_epoch", "source_ids": ["official_homepage_2026-07-31"], "teacher_eligible": true, "rules": {"turn_order": "same", "general_capture": "same", "growth": "same", "split": "same", "standard_1v1": "same"}},
+    "19": {"status": "current_teacher_format", "semantic_compatibility": "confirmed_semantically_compatible", "ruleset_epoch": "modern-standard-1v1-v3", "map_generation_epoch": "current-standard-1v1", "source_ids": ["official_homepage_2026-07-31"], "teacher_eligible": true, "rules": {"turn_order": "same", "general_capture": "same", "growth": "same", "split": "same", "standard_1v1": "same"}}
+  }
+}

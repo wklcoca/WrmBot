@@ -1,0 +1,15 @@
+* text=auto
+
+*.gior binary
+*.gioreplay -diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ttf binary
+*.pyc binary
+
+# Audit snapshots are hashed byte-for-byte; keep their JSON serialization stable.
+docs/replay-version-audit.example.json text eol=lf
+docs/replay-version-official-history.json text eol=lf

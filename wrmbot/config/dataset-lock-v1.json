@@ -1,0 +1,83 @@
+{
+  "assignment_counts": {
+    "player_holdout": 301,
+    "replay_test": 147,
+    "replay_train": 1071,
+    "replay_validation": 128,
+    "version_holdout_v19": 96
+  },
+  "assignment_protocol": {
+    "player_holdout_buckets": [
+      0,
+      1
+    ],
+    "player_holdout_roles": [
+      "anti_aj_human",
+      "champion_human"
+    ],
+    "player_holdout_salt": "wrmbot-player-holdout-v1",
+    "precedence": [
+      "version_holdout_v19",
+      "player_holdout",
+      "replay_split"
+    ],
+    "replay_split_buckets": {
+      "replay_test": [
+        9
+      ],
+      "replay_train": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "replay_validation": [
+        8
+      ]
+    },
+    "replay_split_salt": "wrmbot-replay-split-v1",
+    "training_versions": [
+      15,
+      16,
+      18
+    ],
+    "version_holdout_versions": [
+      19
+    ]
+  },
+  "assignments_sha256": "28d87e7417776c2ec5accf627973152040dce3982d5f1a5f9116df13b5a3e5dc",
+  "dataset_id": "modern-standard-1v1-v3-eval-v1",
+  "sampling_protocol": {
+    "hierarchy": [
+      "source",
+      "teacher_identity",
+      "teacher_perspective",
+      "frame"
+    ],
+    "max_frames_per_perspective_per_epoch": 512,
+    "raw_frame_proportional_is_ablation_only": true,
+    "samples_per_epoch": 131072,
+    "source_weights": {
+      "anti_aj_human": 0.15,
+      "averagejoe": 0.5,
+      "championship": 0.3,
+      "im_srry": 0.05
+    }
+  },
+  "schema_version": 1,
+  "source_manifest": {
+    "exporter_fingerprint": "38a3b93923197d7ce94e3de32bd049873f608d0eef664e8e01936a03a9dcd825",
+    "failed_perspectives": 1,
+    "failed_perspectives_sha256": "33345d43830d14fed4c612d489f351c50b6f31c8336b59d62ada39e16d6113e5",
+    "frames": 716666,
+    "sha256": "c84be861e7849223d9e752e064a7ea02d9052134f38057b591812d4b42836334",
+    "successful_perspectives": 1743,
+    "successful_perspectives_sha256": "18f582d9c1590ce259f94c0de5db6d75015315cde783b70710eee8eec031c522",
+    "teacher_registry_sha256": "0396993236feccfa78a062f15e4ec74055b59f15da7fa8d27fb5715c1ab6aaa2",
+    "version_audit_sha256": "9e9e89845dc9af94c13d57dafec90bd432851e9f901bf51259f381db3bfe344f"
+  }
+}

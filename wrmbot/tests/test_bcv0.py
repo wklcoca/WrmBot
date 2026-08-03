@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import gzip
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import optax
+from generals import GeneralsEnv, get_observation
+
+from wrmbot.dataset import (
+    DatasetLock,
+    EVALUATION_SLICES,
+    build_evaluation_assignments,
+    create_dataset_lock,
+)
+from wrmbot.ml import BCPolicy, BCV0Model, bcv0_loss, bcv0_train_step, collate_examples, load_checkpoint, save_checkpoint
+
+
+_TOOL_PATH = Path(__file__).parents[1] / "tools" / "train_bc_v0.py"
+_TOOL_SPEC = spec_from_file_location("train_bc_v0", _TOOL_PATH)
+assert _TOOL_SPEC is not None and _TOOL_SPEC.loader is not None
+_TOOL = module_from_spec(_TOOL_SPEC)
+_TOOL_SPEC.loader.exec_module(_TOOL)
+
+_EVAL_PATH = Path(__file__).parents[1] / "tools" / "evaluate_bc_v0.py"
+_EVAL_SPEC = spec_from_file_location("evaluate_bc_v0", _EVAL_PATH)
+assert _EVAL_SPEC is not None and _EVAL_SPEC.loader is not None
+_EVAL_TOOL = module_from_spec(_EVAL_SPEC)
+_EVAL_SPEC.loader.exec_module(_EVAL_TOOL)
+
+
+FEATURES = (
+    "source_armies", "movable_armies", "capture_margin", "fog_type",
+    "frontier_gain", "source_risk", "anchor_distance", "is_leaf",
+    "target_armies", "target_value", "route_length", "threat_distance",
+    "defense_margin",
+)
+
+
+def _record(replay_id: str = "r", role: str = "averagejoe") -> dict:
+    return {
+        "schema_version": 3,
+        "ruleset_epoch": "modern-standard-1v1-v3",
+        "map_generation_epoch": "unknown_map_epoch",
+        "replay_started_ms": None,
+        "version_audit_sha256": "a" * 64,
+        "exporter_fingerprint": "b" * 64,
+        "replay_id": replay_id,
+        "teacher_player_id": 0,
+        "teacher_role": role,
+        "replay_version": 18,
+        "observation": [[
+            ["land", 0, 3, True], ["land", -1, 1, True]
+        ]],
+        "observable_actions": [[1, 0, 0, 0, 0], [0, 0, 0, 3, 0]],
+        "turn": 4,
+        "player": 0,
+        "candidates": [{
+            "id": "candidate-1",
+            "type": "expand",
+            "target": [0, 1],
+            "actions": [[0, 0, 0, 3, 0]],
+            "features": [[name, 0.0] for name in FEATURES],
+        }],
+        "matched_candidate_ids": ["candidate-1"],
+        "free_action_target": False,
+        "teacher_action": [0, 0, 0, 3, 0],
+        "outcome": 1,
+    }
+
+
+def test_bcv0_model_loss_checkpoint_and_step(tmp_path: Path) -> None:
+    batch = collate_examples([_record(), _record("free")])
+    model = BCV0Model(hidden=8, key=jax.random.PRNGKey(0))
+    values = bcv0_loss(model, batch)
+    assert bool(jnp.isfinite(values.total))
+    optimizer = optax.adamw(1e-3)
+    state = optimizer.init(model)
+    result = bcv0_train_step(model, optimizer, state, batch)
+    assert result.losses_finite
+    assert result.gradients_finite
+    assert result.parameters_finite
+    path = tmp_path / "bcv0.eqx"
+    save_checkpoint(result.model, path)
+    restored = load_checkpoint(BCV0Model(hidden=8, key=jax.random.PRNGKey(0)), path)
+    left = result.model(batch)
+    right = restored(batch)
+    assert max(float(jnp.max(jnp.abs(a - b))) for a, b in zip(left, right)) <= 1e-6
+
+
+def _write_dataset(root: Path) -> Path:
+    roles = [
+        ("averagejoe", "Average Joe"),
+        ("champion_human", "Champion"),
+        ("anti_aj_human", "Counter"),
+        ("im_srry", "im srry.."),
+    ]
+    entries = []
+    for index, (role, name) in enumerate(roles):
+        for replay_index in range(12):
+            replay_id = f"replay-{index}-{replay_index}"
+            shard = f"{replay_id}.jsonl.gz"
+            teacher_name = (
+                f"{name}-{replay_index}"
+                if role in ("champion_human", "anti_aj_human")
+                else name
+            )
+            entry = {
+                "replay_id": replay_id,
+                "replay_version": 18,
+                "teacher_role": role,
+                "teacher_name": teacher_name,
+                "teacher_player_id": 0,
+                "frames": 8,
+                "shard": shard,
+                "content_sha256": "c" * 64,
+                "teacher_provenance_sha256": "d" * 64,
+            }
+            entries.append(entry)
+            with gzip.GzipFile(root / shard, "wb", mtime=0) as handle:
+                for frame in range(8):
+                    record = _record(replay_id, role)
+                    record["teacher_name"] = teacher_name
+                    record["turn"] = frame
+                    handle.write((json.dumps(record) + "\n").encode())
+    manifest = {
+        "schema_version": 3,
+        "exporter_fingerprint": "e" * 64,
+        "version_audit_sha256": "f" * 64,
+        "teacher_registry_sha256": "1" * 64,
+        "frames": 32 * 12,
+        "replays": entries,
+        "failed_replays": [],
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+    value = create_dataset_lock(
+        root,
+        dataset_id="bcv0-fixture",
+        samples_per_epoch=8,
+        max_frames_per_perspective_per_epoch=8,
+    )
+    lock_path = root / "dataset-lock.json"
+    lock_path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+    return lock_path
+
+
+def test_bcv0_training_writes_manifest_and_resumes(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    first = _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    second = _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=2, steps_per_epoch=1, hidden=8,
+        resume=True,
+    )
+    assert first["global_step"] == 1
+    assert second["global_step"] == 2
+    assert second["finite_checks"] == {
+        "gradients": True, "losses": True, "parameters": True,
+    }
+    assert second["reload_max_abs_diff"] <= 1e-6
+    assert second["checkpoint_filename"] == "bcv0.eqx"
+    assert second["latest_checkpoint_filename"] == "bcv0-latest.eqx"
+    assert second["history"][-1]["validation"]["frames"] > 0
+    assert (out / "checkpoint-manifest.json").is_file()
+
+
+def test_bcv0_evaluation_is_locked_and_deterministic(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    first = _EVAL_TOOL.run_evaluation(
+        tmp_path, lock_path, out, batch_size=4,
+    )
+    second = _EVAL_TOOL.run_evaluation(
+        tmp_path, lock_path, out, batch_size=4,
+    )
+    assert first == second
+    assert first["dataset_lock_sha256"]
+    assert set(first["slices"]) == {
+        "replay_test", "player_holdout", "version_holdout_v19",
+    }
+    assert first["slices"]["version_holdout_v19"]["frames"] == 0
+    assert first["slices"]["replay_test"]["frames"] > 0
+
+
+def test_bcv0_policy_obeys_observable_mask(tmp_path: Path) -> None:
+    del tmp_path
+    env = GeneralsEnv(grid_dims=(4, 4), truncation=1, pool_size=1)
+    state = env.init_state(jax.random.PRNGKey(3))
+    observation = get_observation(state, 0)
+    policy = BCPolicy(BCV0Model(hidden=8, key=jax.random.PRNGKey(0)))
+    decision = policy.decide(observation, 0, jax.random.PRNGKey(1))
+    assert decision.action in decision.rule_decision.state.observable_actions
+    assert decision.rule_decision.result.action == decision.action
+    assert decision.decision_ms >= 0
+
+
+def test_bcv0_evaluation_reports_excluded_invalid_frames(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    assignments = build_evaluation_assignments(manifest["replays"])
+    target = next(item for item in assignments if item.evaluation_slice in EVALUATION_SLICES and item.evaluation_slice != "replay_validation" and item.evaluation_slice != "replay_train")
+    entry = next(item for item in manifest["replays"] if (item["replay_id"], item["teacher_player_id"], item["teacher_role"]) == target.key)
+    shard = tmp_path / entry["shard"]
+    with gzip.open(shard, "rt", encoding="utf-8") as handle:
+        lines = handle.readlines()
+    record = json.loads(lines[0])
+    record["teacher_action"] = [0, 0, 1, 3, 0]
+    lines[0] = json.dumps(record) + "\n"
+    with gzip.GzipFile(shard, "wb", mtime=0) as handle:
+        handle.write("".join(lines).encode())
+    out = tmp_path / "out"
+    _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    report = _EVAL_TOOL.run_evaluation(
+        tmp_path, lock_path, out, batch_size=4,
+    )
+    assert sum(item["excluded_frames"] for item in report["slices"].values()) > 0
+    assert any(
+        "teacher_action_outside_mask" in item["exclusion_reasons"]
+        for item in report["slices"].values()
+    )

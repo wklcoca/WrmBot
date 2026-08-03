@@ -1,0 +1,487 @@
+"""Train or resume the no-memory BC-v0 diagnostic model."""
+
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import sys
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import optax
+
+from wrmbot.dataset import (
+    DatasetLockError,
+    REPLAY_VALIDATION,
+    iter_locked_teacher_examples,
+    load_dataset_lock,
+)
+from wrmbot.ml import (
+    BCV0_MODEL_CONFIG_VERSION,
+    LOSS_WEIGHTS,
+    BCV0Model,
+    BCBatch,
+    TensorizationError,
+    TrainingSampler,
+    bcv0_loss,
+    collate_examples,
+    load_checkpoint,
+    save_checkpoint,
+    tensorize_record,
+)
+
+
+def _sha(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _fingerprint(root: Path) -> str:
+    files = [
+        root / "src" / "wrmbot" / "ml" / "bc.py",
+        root / "src" / "wrmbot" / "ml" / "bcv0.py",
+        root / "src" / "wrmbot" / "ml" / "data.py",
+        root / "src" / "wrmbot" / "dataset.py",
+        root / "tools" / "train_bc_v0.py",
+    ]
+    return sha256("\n".join(_sha(path) for path in files).encode()).hexdigest()
+
+
+def _batch(records: list[dict], batch_size: int):
+    for index in range(0, len(records), batch_size):
+        yield collate_examples(records[index:index + batch_size])
+
+
+def _collate_checked(records: list[dict]) -> BCBatch:
+    """Fail closed with a stable perspective/frame reason on bad labels."""
+
+    try:
+        return collate_examples(records)
+    except TensorizationError as exc:
+        for record in records:
+            try:
+                tensorize_record(record)
+            except TensorizationError as item_exc:
+                raise DatasetLockError(
+                    "invalid_training_label:"
+                    f"{record.get('replay_id')}:{record.get('teacher_player_id')}"
+                    f":{record.get('teacher_role')}:{record.get('turn')}:{item_exc}"
+                ) from item_exc
+        raise DatasetLockError(f"invalid_training_batch:{exc}") from exc
+
+
+def _probe_records(sampler: TrainingSampler, plan: object, limit: int) -> list[dict]:
+    records: list[dict] = []
+    for record in sampler.iter_epoch(plan):
+        records.append(record)
+        if len(records) >= limit:
+            break
+    return records
+
+
+def _metrics(model: BCV0Model, records: list[dict], batch_size: int) -> dict:
+    totals = []
+    top1 = []
+    free_correct = []
+    value_losses = []
+    for batch in _batch(records, batch_size):
+        losses = bcv0_loss(model, batch)
+        logits, action_logits, values = model(batch)
+        masked = jnp.where(batch.candidate_mask > 0, logits, -1e9)
+        chosen = jnp.argmax(masked, axis=-1)
+        positive = jnp.take_along_axis(
+            batch.positive_mask, chosen[:, None], axis=1
+        ).squeeze(1)
+        legal_action_logits = jnp.where(batch.action_mask > 0, action_logits, -1e9)
+        action_pred = jnp.argmax(
+            legal_action_logits.reshape(legal_action_logits.shape[0], -1), axis=-1
+        )
+        action_target = jnp.argmax(
+            batch.action_target.reshape(batch.action_target.shape[0], -1), axis=-1
+        )
+        free_mask = batch.free_action_target > 0
+        totals.append(float(losses.total))
+        top1.extend(float(item) for item in positive)
+        if int(jnp.sum(free_mask)):
+            free_correct.extend(
+                bool(item) for item in (action_pred == action_target)[free_mask]
+            )
+        value_losses.append(float(jnp.mean((values - batch.value_target) ** 2)))
+    return {
+        "loss": sum(totals) / max(len(totals), 1),
+        "candidate_top1": sum(top1) / max(len(top1), 1),
+        "free_action_accuracy": (
+            sum(free_correct) / len(free_correct) if free_correct else None
+        ),
+        "value_mse": sum(value_losses) / max(len(value_losses), 1),
+    }
+
+
+@eqx.filter_jit
+def _validation_step(model: BCV0Model, *arrays: object) -> tuple[object, ...]:
+    batch = BCBatch(*arrays)
+    losses = bcv0_loss(model, batch)
+    logits, action_logits, values = model(batch)
+    masked = jnp.where(batch.candidate_mask > 0, logits, -1e9)
+    chosen = jnp.argmax(masked, axis=-1)
+    positive = jnp.take_along_axis(
+        batch.positive_mask, chosen[:, None], axis=1
+    ).squeeze(1)
+    legal_action_logits = jnp.where(
+        batch.action_mask > 0, action_logits, -1e9
+    )
+    action_pred = jnp.argmax(
+        legal_action_logits.reshape(legal_action_logits.shape[0], -1),
+        axis=-1,
+    )
+    action_target = jnp.argmax(
+        batch.action_target.reshape(batch.action_target.shape[0], -1),
+        axis=-1,
+    )
+    free_mask = batch.free_action_target > 0
+    return (
+        losses.total,
+        jnp.sum(positive),
+        jnp.sum((action_pred == action_target) & free_mask),
+        jnp.sum(free_mask),
+        jnp.sum((values - batch.value_target) ** 2),
+    )
+
+
+def _make_train_step(optimizer: object):
+    @eqx.filter_jit
+    def step(model: BCV0Model, optimizer_state: object, *arrays: object):
+        batch = BCBatch(*arrays)
+
+        def objective(value: BCV0Model):
+            return bcv0_loss(value, batch).total
+
+        before, gradients = eqx.filter_value_and_grad(objective)(model)
+        gradient_leaves = jax.tree_util.tree_leaves(
+            eqx.filter(gradients, eqx.is_array)
+        )
+        gradients_finite = jnp.all(
+            jnp.stack([jnp.all(jnp.isfinite(item)) for item in gradient_leaves])
+        )
+        updates, next_state = optimizer.update(
+            gradients, optimizer_state, eqx.filter(model, eqx.is_array)
+        )
+        updated = eqx.apply_updates(model, updates)
+        parameter_leaves = jax.tree_util.tree_leaves(
+            eqx.filter(updated, eqx.is_array)
+        )
+        parameters_finite = jnp.all(
+            jnp.stack([jnp.all(jnp.isfinite(item)) for item in parameter_leaves])
+        )
+        after = bcv0_loss(updated, batch)
+        losses_finite = jnp.all(
+            jnp.stack([
+                jnp.isfinite(before),
+                jnp.isfinite(after.total),
+                jnp.isfinite(after.candidate),
+                jnp.isfinite(after.free_action),
+                jnp.isfinite(after.value),
+            ])
+        )
+        return (
+            updated,
+            next_state,
+            losses_finite,
+            gradients_finite,
+            parameters_finite,
+        )
+
+    return step
+
+
+def _validation_metrics(
+    labels: Path,
+    lock: object,
+    model: BCV0Model,
+    batch_size: int,
+) -> dict:
+    totals = []
+    candidate = []
+    free_correct = []
+    value_losses = []
+    frames = 0
+    free_count_total = 0
+    records: list[dict] = []
+
+    def consume() -> None:
+        nonlocal frames, free_count_total
+        if not records:
+            return
+        batch = _collate_checked(records)
+        total_loss, positive, free_hits, free_count, value_loss = _validation_step(
+            model,
+            *(getattr(batch, field) for field in BCBatch.__dataclass_fields__),
+        )
+        totals.append(float(total_loss) * len(records))
+        candidate.append(int(positive))
+        free_correct.append(int(free_hits))
+        value_losses.append(float(value_loss))
+        free_count_total += int(free_count)
+        frames += len(records)
+        records.clear()
+
+    for record, _assignment in iter_locked_teacher_examples(
+        labels, lock, evaluation_slice=REPLAY_VALIDATION
+    ):
+        records.append(record)
+        if len(records) >= batch_size:
+            consume()
+    consume()
+    if not frames:
+        raise DatasetLockError("empty_validation_slice")
+    return {
+        "frames": frames,
+        "loss": sum(totals) / frames,
+        "candidate_top1": sum(candidate) / frames,
+        "free_action_accuracy": (
+            sum(free_correct) / free_count_total
+            if free_count_total else None
+        ),
+        "value_mse": sum(value_losses) / frames,
+    }
+
+
+def run_training(
+    labels: Path,
+    dataset_lock: Path,
+    output_dir: Path,
+    *,
+    seed: int = 0,
+    batch_size: int = 128,
+    learning_rate: float = 3e-4,
+    max_epochs: int = 20,
+    steps_per_epoch: int | None = None,
+    hidden: int = 32,
+    validation_batch_size: int = 512,
+    resume: bool = False,
+) -> dict:
+    if (
+        batch_size < 1
+        or validation_batch_size < 1
+        or max_epochs < 1
+        or hidden < 8
+    ):
+        raise ValueError("invalid_training_config")
+    lock = load_dataset_lock(dataset_lock)
+    sampler = TrainingSampler(labels, lock, seed=seed)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint = output_dir / "bcv0.eqx"
+    latest_checkpoint = output_dir / "bcv0-latest.eqx"
+    best_checkpoint = output_dir / "bcv0-best.eqx"
+    optimizer_path = output_dir / "optimizer.eqx"
+    state_path = output_dir / "training-state.json"
+    model = BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed))
+    optimizer = optax.adamw(learning_rate)
+    train_step = _make_train_step(optimizer)
+    optimizer_state = optimizer.init(model)
+    start_epoch = 0
+    global_step = 0
+    best_validation_loss = float("inf")
+    best_epoch = -1
+    epochs_without_improvement = 0
+    history = []
+    if resume:
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("missing_resume_state") from exc
+        if state.get("dataset_lock_sha256") != _sha(dataset_lock):
+            raise ValueError("resume_dataset_lock_mismatch")
+        resume_path = latest_checkpoint if latest_checkpoint.is_file() else checkpoint
+        model = load_checkpoint(model, resume_path)
+        optimizer_state = eqx.tree_deserialise_leaves(
+            str(optimizer_path), optimizer_state
+        )
+        start_epoch = int(state["next_epoch"])
+        global_step = int(state["global_step"])
+        best_validation_loss = float(state.get("best_validation_loss", float("inf")))
+        best_epoch = int(state.get("best_epoch", -1))
+        epochs_without_improvement = int(
+            state.get("epochs_without_improvement", 0)
+        )
+        history = list(state.get("history", []))
+
+    finite = {"losses": True, "gradients": True, "parameters": True}
+    for epoch in range(start_epoch, max_epochs):
+        plan = sampler.plan_epoch(epoch)
+        records = []
+        epoch_steps = 0
+        for record in sampler.iter_epoch(plan):
+            records.append(record)
+            if len(records) < batch_size:
+                continue
+            batch = _collate_checked(records)
+            (
+                model,
+                optimizer_state,
+                losses_finite,
+                gradients_finite,
+                parameters_finite,
+            ) = train_step(
+                model,
+                optimizer_state,
+                *(getattr(batch, field) for field in BCBatch.__dataclass_fields__),
+            )
+            finite["losses"] &= bool(losses_finite)
+            finite["gradients"] &= bool(gradients_finite)
+            finite["parameters"] &= bool(parameters_finite)
+            records = []
+            global_step += 1
+            epoch_steps += 1
+            if steps_per_epoch is not None and epoch_steps >= steps_per_epoch:
+                break
+        if records and (steps_per_epoch is None or epoch_steps < steps_per_epoch):
+            batch = _collate_checked(records)
+            (
+                model,
+                optimizer_state,
+                losses_finite,
+                gradients_finite,
+                parameters_finite,
+            ) = train_step(
+                model,
+                optimizer_state,
+                *(getattr(batch, field) for field in BCBatch.__dataclass_fields__),
+            )
+            finite["losses"] &= bool(losses_finite)
+            finite["gradients"] &= bool(gradients_finite)
+            finite["parameters"] &= bool(parameters_finite)
+            global_step += 1
+            epoch_steps += 1
+        save_checkpoint(model, latest_checkpoint)
+        validation = _validation_metrics(
+            labels, lock, model, validation_batch_size
+        )
+        if validation["loss"] < best_validation_loss:
+            best_validation_loss = validation["loss"]
+            best_epoch = epoch
+            epochs_without_improvement = 0
+            save_checkpoint(model, best_checkpoint)
+        else:
+            epochs_without_improvement += 1
+        eqx.tree_serialise_leaves(str(optimizer_path), optimizer_state)
+        history.append({
+            "epoch": epoch,
+            "steps": epoch_steps,
+            "sample_keys_sha256": plan.sample_keys_sha256,
+            "train_probe": _metrics(
+                model,
+                _probe_records(sampler, plan, min(batch_size, 32)),
+                batch_size,
+            ),
+            "validation": validation,
+        })
+        state = {
+            "schema": 1,
+            "next_epoch": epoch + 1,
+            "global_step": global_step,
+            "dataset_lock_sha256": _sha(dataset_lock),
+            "epoch_plan_sha256": plan.sample_keys_sha256,
+            "best_validation_loss": best_validation_loss,
+            "best_epoch": best_epoch,
+            "epochs_without_improvement": epochs_without_improvement,
+            "history": history,
+        }
+        state_path.write_text(
+            json.dumps(state, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        if epochs_without_improvement >= 3:
+            break
+    if not best_checkpoint.is_file():
+        save_checkpoint(model, best_checkpoint)
+        best_epoch = max(best_epoch, start_epoch)
+    shutil.copyfile(best_checkpoint, checkpoint)
+    selected_model = load_checkpoint(
+        BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed)), checkpoint
+    )
+    restored = load_checkpoint(
+        BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed)), checkpoint
+    )
+    probe_plan = sampler.plan_epoch(max(start_epoch, 0))
+    probe_records = _probe_records(sampler, probe_plan, min(batch_size, 32))
+    probe = collate_examples(probe_records)
+    logits = selected_model(probe)
+    restored_logits = restored(probe)
+    reload_max_diff = max(
+        float(jnp.max(jnp.abs(left - right)))
+        for left, right in zip(logits, restored_logits)
+    )
+    manifest = {
+        "schema": 1,
+        "model": "BC-v0",
+        "model_config_version": BCV0_MODEL_CONFIG_VERSION,
+        "dataset_lock_sha256": _sha(dataset_lock),
+        "checkpoint_sha256": _sha(checkpoint),
+        "optimizer_sha256": _sha(optimizer_path),
+        "code_fingerprint": _fingerprint(Path(__file__).resolve().parents[1]),
+        "seed": seed,
+        "batch_size": batch_size,
+        "validation_batch_size": validation_batch_size,
+        "learning_rate": learning_rate,
+        "max_epochs": max_epochs,
+        "hidden": hidden,
+        "loss_weights": LOSS_WEIGHTS,
+        "global_step": global_step,
+        "best_epoch": best_epoch,
+        "best_validation_loss": best_validation_loss,
+        "stopped_early": epochs_without_improvement >= 3,
+        "checkpoint_filename": checkpoint.name,
+        "latest_checkpoint_filename": latest_checkpoint.name,
+        "latest_checkpoint_sha256": _sha(latest_checkpoint),
+        "finite_checks": finite,
+        "reload_max_abs_diff": reload_max_diff,
+        "history": history,
+    }
+    (output_dir / "checkpoint-manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("labels", type=Path)
+    parser.add_argument("dataset_lock", type=Path)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--max-epochs", type=int, default=20)
+    parser.add_argument("--steps-per-epoch", type=int)
+    parser.add_argument("--hidden", type=int, default=32)
+    parser.add_argument("--validation-batch-size", type=int, default=512)
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    try:
+        result = run_training(
+            args.labels,
+            args.dataset_lock,
+            args.output_dir,
+            seed=args.seed,
+            batch_size=args.batch_size,
+            learning_rate=args.learning_rate,
+            max_epochs=args.max_epochs,
+            steps_per_epoch=args.steps_per_epoch,
+            hidden=args.hidden,
+            validation_batch_size=args.validation_batch_size,
+            resume=args.resume,
+        )
+    except (DatasetLockError, OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
