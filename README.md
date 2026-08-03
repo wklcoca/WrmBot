@@ -1,5 +1,7 @@
 # WrmBot — Generals.io 自学习 Bot
 
+[English](README.en.md) | 中文
+
 WrmBot 是一个面向 Generals.io 的规则引导型混合 Bot。当前仓库是 **Research
 Preview**：公开第一方代码、测试、规则审计和评测方法；正式多 epoch 泛化、PPO/self-play
 和竞技强度仍未完成。
