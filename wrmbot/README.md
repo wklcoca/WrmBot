@@ -84,18 +84,17 @@ python tools/run_versioned_replay_semantics.py ../数据集/decoded ../数据集
 
 ## 本地测试
 
-需要 Python 3.11 或更高版本。Windows 上建议固定使用仓库根目录的项目虚拟环境，
-避免系统 `python` 被 Microsoft Store 占位符接管：
+需要 Python 3.11 或更高版本。以下命令从公开仓库根目录运行：
 
 ```powershell
-cd C:\path\to\generals
-& .\.venv\Scripts\python.exe -m pip install -e .\generals-bots模拟器
-& .\.venv\Scripts\python.exe -m pip install -e ".\wrmbot[test,ml]"
-& .\.venv\Scripts\python.exe -m pytest .\wrmbot
+cd C:\path\to\wrmbot-public
+python -m pip install -e ".\wrmbot[test]"
+python -m pytest .\wrmbot\tests\test_contracts.py .\wrmbot\tests\test_hard_guard.py .\wrmbot\tests\test_human_semantic_fixtures.py
 ```
 
-核心包本身只依赖 Python 标准库；JAX、Equinox、Optax、模拟器和数据下载依赖仅用于
-离线测试、模拟器与 ML 工具。当前项目 `.venv` 使用 Python 3.12，并已包含这些依赖。
+ML 测试可以额外安装 `python -m pip install -e ".\wrmbot[test,ml]"`。模拟器、replay
+语义回归和完整标签测试还需要外部 `generals-bots`、Node oracle 以及私有研究数据；这些
+内容不随公开仓库提供，也不能把它们缺失时的测试结果宣称为完整全绿。
 
 ## 教师标签导出
 

@@ -56,8 +56,7 @@ python -m pip install -e ".\wrmbot[test,ml]"
 
 第一方代码和文档采用 [MIT License](LICENSE)。第三方源码、replay、数据集、官方资源
 和外部模型不由该许可证自动授权；请阅读 [THIRD_PARTY.md](THIRD_PARTY.md) 和
-[docs/上游仓库与许可证.md](docs/上游仓库与许可证.md)。
+[NOTICE.md](NOTICE.md) 以及 [docs/上游仓库与许可证.md](docs/上游仓库与许可证.md)。
 
 不要提交账号凭据、私人房间链接、完整 replay、checkpoint、本机路径或训练输出。公开
 玩家推荐只需要公开 ID/链接、时间范围和简短打法说明。
-
