@@ -10,6 +10,15 @@ multi-epoch generalization, PPO/self-play, and competitive-strength evaluation a
 > learning pipeline from replay teacher actions; PPO/self-play is a later stage for raising the
 > strategic ceiling.
 
+## Project background and development approach
+
+WrmBot is a personal open research project started from the author's beginner level. The author is not
+a professional Generals.io, machine-learning, or software-engineering developer; AI agents assist with
+implementation, documentation, testing, and experiment automation. The author remains responsible for
+research direction, data boundaries, experiment design, result review, and final merges. AI-generated work
+is tested and manually reviewed. Community feedback, evidence, and corrections are welcome based on the
+public code, tests, and experiment records.
+
 ## Current status
 
 - The first R0A/R0B/R0C and R1 rule candidates are implemented.
@@ -69,4 +78,3 @@ see [THIRD_PARTY.md](THIRD_PARTY.md), [NOTICE.md](NOTICE.md), and
 Do not submit credentials, private-room links, complete replay files, checkpoints, machine-specific
 paths, or training outputs. A player recommendation only needs a public ID/link, time range, and
 a short description of the play style.
-
