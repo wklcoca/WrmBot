@@ -55,8 +55,9 @@ git -C .\wrmbot-public add .
 git -C .\wrmbot-public commit -m "chore: initialize public research preview"
 ```
 
-目前已完成本地初始提交：`6c5e48a`；公开仓库当前基线为 `437797a`，并已配置
-`https://github.com/wklcoca/WrmBot.git` 的 `origin`。没有用户明确要求时，不自动推送。
+目前已完成本地初始提交：`6c5e48a`；本次工作开始时公开远端基线为 `437797a`，并已配置
+`https://github.com/wklcoca/WrmBot.git` 的 `origin`。本地后续提交必须先通过测试，再由用户
+明确决定是否推送；没有明确要求时不自动推送。
 
 ## 5. 日常代码提交流程
 
@@ -163,7 +164,8 @@ git diff --stat
 
 ## 10. 当前本地基线
 
-- 公开仓库初始提交：`6c5e48a`；当前公开基线：`437797a`，后续维护提交以 `git log` 为准。
+- 公开仓库初始提交：`6c5e48a`；本次工作开始时远端基线：`437797a`，本地提交与远端差异
+  以 `git log`/`git status` 为准，不能把未推送提交写成公开发布结论。
 - 本轮审计绑定迁移在公开工作树通过 225 项第一方测试；提交前仍须复核 `git diff --check`
   和公开文件清单。
 - 私有研究仓库的 replay、标签、checkpoint、运行报告和未提交差异不自动同步到公开仓库；
