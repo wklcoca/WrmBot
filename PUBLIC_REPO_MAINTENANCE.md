@@ -160,3 +160,10 @@ git diff --stat
 4. 研究仓库只保存实验资产和 provenance；
 5. 逐步停止直接修改迁移前的私有 `generals/wrmbot/`。
 
+## 10. 当前本地基线
+
+- 公开仓库初始提交：`6c5e48a`；维护手册提交：`8aa821d`。
+- 公开仓库核心测试：71 项通过；没有配置 GitHub `origin`，没有推送。
+- 研究仓库当前主分支已推进到 `b8ddb5bb`；`wrmbot/src/wrmbot/ml/data.py` 和
+  `wrmbot/tools/audit_bc_v0_data.py` 仍有未提交改动，暂不自动同步到公开仓库。
+- 公开发布前，必须重新审阅这两个文件的差异，并决定它们属于哪个公开提交。
