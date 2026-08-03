@@ -31,6 +31,7 @@ class TrainingPerspective:
     assignment: EvaluationAssignment
     shard: str
     frames: int
+    valid_frame_indices: tuple[int, ...]
 
     @property
     def key(self) -> tuple[str, int, str]:
@@ -139,6 +140,7 @@ class TrainingSampler:
         *,
         seed: int = 0,
         shuffle_buffer_size: int = 4096,
+        excluded_frame_keys: frozenset[tuple[str, int, str, int]] = frozenset(),
     ) -> None:
         if type(seed) is not int or seed < 0:
             raise ValueError("seed must be a non-negative integer")
@@ -148,12 +150,28 @@ class TrainingSampler:
         self.lock = lock
         self.seed = seed
         self.shuffle_buffer_size = shuffle_buffer_size
+        if type(excluded_frame_keys) is not frozenset:
+            raise TypeError("excluded_frame_keys must be a frozenset")
+        for key in excluded_frame_keys:
+            if (
+                type(key) is not tuple
+                or len(key) != 4
+                or not isinstance(key[0], str)
+                or type(key[1]) is not int
+                or type(key[2]) is not str
+                or type(key[3]) is not int
+                or key[1] not in (0, 1)
+                or key[3] < 0
+            ):
+                raise DatasetLockError("invalid_frame_audit_key")
+        self.excluded_frame_keys = excluded_frame_keys
         assignments = verify_dataset_lock(self.label_root, lock)
         assignment_by_key = {item.key: item for item in assignments}
         manifest = json.loads(
             (self.label_root / "manifest.json").read_text(encoding="utf-8")
         )
         perspectives: list[TrainingPerspective] = []
+        excluded_perspective_keys: list[tuple[str, int, str]] = []
         for entry in manifest["replays"]:
             key = (
                 entry["replay_id"],
@@ -167,8 +185,34 @@ class TrainingSampler:
             shard = entry.get("shard")
             if type(frames) is not int or frames < 1 or not isinstance(shard, str):
                 raise DatasetLockError("invalid_training_perspective")
-            perspectives.append(TrainingPerspective(assignment, shard, frames))
+            perspective_key = assignment.key
+            excluded_indices = {
+                key[3]
+                for key in excluded_frame_keys
+                if key[:3] == perspective_key
+            }
+            if any(index >= frames for index in excluded_indices):
+                raise DatasetLockError("frame_audit_index_out_of_range")
+            valid_frame_indices = tuple(
+                index for index in range(frames) if index not in excluded_indices
+            )
+            if not valid_frame_indices:
+                # The audit is authoritative for invalid physical frames. A
+                # perspective whose every frame is invalid is explicitly
+                # excluded; the source-group check below still fails closed
+                # if this removes every valid perspective for a source.
+                excluded_perspective_keys.append(perspective_key)
+                continue
+            perspectives.append(
+                TrainingPerspective(
+                    assignment,
+                    shard,
+                    len(valid_frame_indices),
+                    valid_frame_indices,
+                )
+            )
         self.perspectives = tuple(sorted(perspectives, key=lambda item: item.key))
+        self.excluded_perspective_keys = tuple(sorted(excluded_perspective_keys))
         present = {_source_group(item.assignment.teacher_role) for item in self.perspectives}
         if present != set(lock.weights):
             raise DatasetLockError("training_source_group_mismatch")
@@ -199,7 +243,7 @@ class TrainingSampler:
             count = counts[perspective]
             indices: list[int] = []
             while len(indices) < count:
-                cycle = list(range(perspective.frames))
+                cycle = list(perspective.valid_frame_indices)
                 rng.shuffle(cycle)
                 indices.extend(cycle[:count - len(indices)])
             repeated += max(0, count - perspective.frames)

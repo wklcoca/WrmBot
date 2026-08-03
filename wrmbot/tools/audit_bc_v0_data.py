@@ -17,7 +17,7 @@ from wrmbot.dataset import EVALUATION_SLICES, iter_locked_teacher_examples, load
 from wrmbot.ml import TensorizationError, tensorize_record
 
 
-def _key_bytes(record: dict) -> bytes:
+def _key_bytes(record: dict, frame_index: int) -> bytes:
     return (
         json.dumps(
             [
@@ -26,6 +26,7 @@ def _key_bytes(record: dict) -> bytes:
                 record.get("teacher_role"),
                 record.get("turn"),
                 record.get("player"),
+                frame_index,
             ],
             ensure_ascii=False,
             separators=(",", ":"),
@@ -38,6 +39,9 @@ def audit(labels: Path, dataset_lock: Path) -> dict:
     result = {
         "schema": 1,
         "dataset_lock_sha256": sha256(dataset_lock.read_bytes()).hexdigest(),
+        "labels_manifest_sha256": sha256(
+            (labels / "manifest.json").read_bytes()
+        ).hexdigest(),
         "slices": {},
     }
     for evaluation_slice in EVALUATION_SLICES:
@@ -45,23 +49,36 @@ def audit(labels: Path, dataset_lock: Path) -> dict:
         reasons: Counter[str] = Counter()
         excluded_digest = sha256()
         valid_digest = sha256()
-        for record, _assignment in iter_locked_teacher_examples(
+        frame_indices: dict[tuple[str, int, str], int] = {}
+        excluded_records: list[dict] = []
+        for record, assignment in iter_locked_teacher_examples(
             labels, lock, evaluation_slice=evaluation_slice
         ):
             source += 1
+            frame_index = frame_indices.get(assignment.key, 0)
+            frame_indices[assignment.key] = frame_index + 1
             try:
                 tensorize_record(record)
             except TensorizationError as exc:
                 reasons[str(exc)] += 1
-                excluded_digest.update(_key_bytes(record))
+                excluded_digest.update(_key_bytes(record, frame_index))
+                excluded_records.append({
+                    "replay_id": record.get("replay_id"),
+                    "teacher_player_id": record.get("teacher_player_id"),
+                    "teacher_role": record.get("teacher_role"),
+                    "frame_index": frame_index,
+                    "turn": record.get("turn"),
+                    "reason": str(exc),
+                })
             else:
                 valid += 1
-                valid_digest.update(_key_bytes(record))
+                valid_digest.update(_key_bytes(record, frame_index))
         result["slices"][evaluation_slice] = {
             "source_frames": source,
             "valid_frames": valid,
             "excluded_frames": source - valid,
             "exclusion_reasons": dict(sorted(reasons.items())),
+            "excluded_records": excluded_records,
             "valid_sample_keys_sha256": valid_digest.hexdigest(),
             "excluded_sample_keys_sha256": excluded_digest.hexdigest(),
         }

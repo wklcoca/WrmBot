@@ -39,6 +39,52 @@ def _sha(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
 
 
+def _load_frame_audit(
+    labels: Path,
+    dataset_lock: Path,
+    frame_audit: Path | None,
+) -> tuple[frozenset[tuple[str, int, str, int]], str | None]:
+    if frame_audit is None:
+        return frozenset(), None
+    try:
+        value = json.loads(frame_audit.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise DatasetLockError("invalid_frame_audit_file") from exc
+    if value.get("schema") != 1:
+        raise DatasetLockError("unsupported_frame_audit_schema")
+    if value.get("dataset_lock_sha256") != _sha(dataset_lock):
+        raise DatasetLockError("frame_audit_dataset_lock_mismatch")
+    manifest = labels / "manifest.json"
+    if value.get("labels_manifest_sha256") != _sha(manifest):
+        raise DatasetLockError("frame_audit_manifest_mismatch")
+    excluded: set[tuple[str, int, str, int]] = set()
+    for slice_value in value.get("slices", {}).values():
+        records = slice_value.get("excluded_records", [])
+        if not isinstance(records, list):
+            raise DatasetLockError("invalid_frame_audit_records")
+        for record in records:
+            if not isinstance(record, dict):
+                raise DatasetLockError("invalid_frame_audit_record")
+            key = (
+                record.get("replay_id"),
+                record.get("teacher_player_id"),
+                record.get("teacher_role"),
+                record.get("frame_index"),
+            )
+            if (
+                not isinstance(key[0], str)
+                or type(key[1]) is not int
+                or not isinstance(key[2], str)
+                or type(key[3]) is not int
+                or key[3] < 0
+            ):
+                raise DatasetLockError("invalid_frame_audit_key")
+            if key in excluded:
+                raise DatasetLockError("duplicate_frame_audit_key")
+            excluded.add(key)
+    return frozenset(excluded), _sha(frame_audit)
+
+
 def _fingerprint(root: Path) -> str:
     files = [
         root / "src" / "wrmbot" / "ml" / "bc.py",
@@ -48,6 +94,15 @@ def _fingerprint(root: Path) -> str:
         root / "tools" / "train_bc_v0.py",
     ]
     return sha256("\n".join(_sha(path) for path in files).encode()).hexdigest()
+
+
+def _perspective_keys_sha256(keys: tuple[tuple[str, int, str], ...]) -> str:
+    encoded = json.dumps(
+        [list(key) for key in keys],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return sha256(encoded).hexdigest()
 
 
 def _batch(records: list[dict], batch_size: int):
@@ -261,6 +316,7 @@ def run_training(
     steps_per_epoch: int | None = None,
     hidden: int = 32,
     validation_batch_size: int = 512,
+    frame_audit: Path | None = None,
     resume: bool = False,
 ) -> dict:
     if (
@@ -271,7 +327,15 @@ def run_training(
     ):
         raise ValueError("invalid_training_config")
     lock = load_dataset_lock(dataset_lock)
-    sampler = TrainingSampler(labels, lock, seed=seed)
+    excluded_frame_keys, frame_audit_sha = _load_frame_audit(
+        labels, dataset_lock, frame_audit
+    )
+    sampler = TrainingSampler(
+        labels,
+        lock,
+        seed=seed,
+        excluded_frame_keys=excluded_frame_keys,
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = output_dir / "bcv0.eqx"
     latest_checkpoint = output_dir / "bcv0-latest.eqx"
@@ -295,6 +359,8 @@ def run_training(
             raise ValueError("missing_resume_state") from exc
         if state.get("dataset_lock_sha256") != _sha(dataset_lock):
             raise ValueError("resume_dataset_lock_mismatch")
+        if state.get("frame_audit_sha256") != frame_audit_sha:
+            raise ValueError("resume_frame_audit_mismatch")
         resume_path = latest_checkpoint if latest_checkpoint.is_file() else checkpoint
         model = load_checkpoint(model, resume_path)
         optimizer_state = eqx.tree_deserialise_leaves(
@@ -384,6 +450,7 @@ def run_training(
             "next_epoch": epoch + 1,
             "global_step": global_step,
             "dataset_lock_sha256": _sha(dataset_lock),
+            "frame_audit_sha256": frame_audit_sha,
             "epoch_plan_sha256": plan.sample_keys_sha256,
             "best_validation_loss": best_validation_loss,
             "best_epoch": best_epoch,
@@ -420,6 +487,12 @@ def run_training(
         "model": "BC-v0",
         "model_config_version": BCV0_MODEL_CONFIG_VERSION,
         "dataset_lock_sha256": _sha(dataset_lock),
+        "frame_audit_sha256": frame_audit_sha,
+        "excluded_frame_count": len(excluded_frame_keys),
+        "excluded_perspective_count": len(sampler.excluded_perspective_keys),
+        "excluded_perspective_keys_sha256": _perspective_keys_sha256(
+            sampler.excluded_perspective_keys
+        ),
         "checkpoint_sha256": _sha(checkpoint),
         "optimizer_sha256": _sha(optimizer_path),
         "code_fingerprint": _fingerprint(Path(__file__).resolve().parents[1]),
@@ -460,6 +533,7 @@ def main() -> int:
     parser.add_argument("--steps-per-epoch", type=int)
     parser.add_argument("--hidden", type=int, default=32)
     parser.add_argument("--validation-batch-size", type=int, default=512)
+    parser.add_argument("--frame-audit", type=Path)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     try:
@@ -474,6 +548,7 @@ def main() -> int:
             steps_per_epoch=args.steps_per_epoch,
             hidden=args.hidden,
             validation_batch_size=args.validation_batch_size,
+            frame_audit=args.frame_audit,
             resume=args.resume,
         )
     except (DatasetLockError, OSError, ValueError) as exc:

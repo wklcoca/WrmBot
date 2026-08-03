@@ -4,7 +4,12 @@ import gzip
 import json
 from pathlib import Path
 
-from wrmbot.dataset import DatasetLock, create_dataset_lock
+from wrmbot.dataset import (
+    DatasetLock,
+    REPLAY_TRAIN,
+    build_evaluation_assignments,
+    create_dataset_lock,
+)
 from wrmbot.ml.data import TrainingSampler
 
 
@@ -90,3 +95,39 @@ def test_sampler_scans_shards_with_bounded_buffer(tmp_path: Path) -> None:
     records = list(sampler.iter_epoch(plan))
     assert len(records) == lock.samples_per_epoch
     assert all("frame" in record for record in records)
+
+
+def test_sampler_excludes_audited_physical_frames(tmp_path: Path) -> None:
+    lock = _write_fixture(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    assignment = next(
+        item for item in build_evaluation_assignments(manifest["replays"])
+        if item.evaluation_slice == REPLAY_TRAIN and item.teacher_role == "averagejoe"
+    )
+    excluded = frozenset({(*assignment.key, 3)})
+    sampler = TrainingSampler(tmp_path, lock, seed=2, excluded_frame_keys=excluded)
+    plan = sampler.plan_epoch(0)
+    records = list(sampler.iter_epoch(plan))
+    assert all(
+        not (
+            record.get("replay_id") == assignment.replay_id
+            and record.get("teacher_player_id") == assignment.teacher_player_id
+            and record.get("teacher_role") == assignment.teacher_role
+            and record.get("frame") == 3
+        )
+        for record in records
+    )
+
+
+def test_sampler_skips_perspective_with_no_valid_audited_frames(tmp_path: Path) -> None:
+    lock = _write_fixture(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    assignment = next(
+        item for item in build_evaluation_assignments(manifest["replays"])
+        if item.evaluation_slice == REPLAY_TRAIN and item.teacher_role == "averagejoe"
+    )
+    excluded = frozenset((*assignment.key, frame) for frame in range(600))
+    sampler = TrainingSampler(tmp_path, lock, seed=2, excluded_frame_keys=excluded)
+    assert sampler.excluded_perspective_keys == (assignment.key,)
+    plan = sampler.plan_epoch(0)
+    assert all(key.perspective_key != assignment.key for key in plan.keys)

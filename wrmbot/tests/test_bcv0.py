@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
@@ -149,15 +150,25 @@ def _write_dataset(root: Path) -> Path:
 
 def test_bcv0_training_writes_manifest_and_resumes(tmp_path: Path) -> None:
     lock_path = _write_dataset(tmp_path)
+    frame_audit = tmp_path / "frame-audit.json"
+    frame_audit.write_text(json.dumps({
+        "schema": 1,
+        "dataset_lock_sha256": sha256(lock_path.read_bytes()).hexdigest(),
+        "labels_manifest_sha256": sha256(
+            (tmp_path / "manifest.json").read_bytes()
+        ).hexdigest(),
+        "slices": {},
+    }, sort_keys=True), encoding="utf-8")
     out = tmp_path / "out"
     first = _TOOL.run_training(
         tmp_path, lock_path, out,
         seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+        frame_audit=frame_audit,
     )
     second = _TOOL.run_training(
         tmp_path, lock_path, out,
         seed=0, batch_size=4, max_epochs=2, steps_per_epoch=1, hidden=8,
-        resume=True,
+        frame_audit=frame_audit, resume=True,
     )
     assert first["global_step"] == 1
     assert second["global_step"] == 2
@@ -167,6 +178,7 @@ def test_bcv0_training_writes_manifest_and_resumes(tmp_path: Path) -> None:
     assert second["reload_max_abs_diff"] <= 1e-6
     assert second["checkpoint_filename"] == "bcv0.eqx"
     assert second["latest_checkpoint_filename"] == "bcv0-latest.eqx"
+    assert second["frame_audit_sha256"] == sha256(frame_audit.read_bytes()).hexdigest()
     assert second["history"][-1]["validation"]["frames"] > 0
     assert (out / "checkpoint-manifest.json").is_file()
 
