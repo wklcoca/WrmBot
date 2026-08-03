@@ -12,20 +12,20 @@
 
 2026-07-31 的官方首页快照显示客户端 `v31.4.2`，并记录城市/出生公平性、Tunnel、Chess Clock、UI 和匹配更新。当前包还内嵌了 `30.6.10`、`30.6.14`、`30.6.15`、`30.9.0`、`31.2.6` 和 `31.4.0` 的历史公告原文。机器可校验的客户端包、原文摘录及哈希保存在 [`replay-version-audit.example.json`](replay-version-audit.example.json) 和 [`replay-version-official-history.json`](replay-version-official-history.json)。
 
-这组公告没有提供完整的历史生效日期，但官方 bundle 已明确区分 v11–v14 的 legacy alternating 与 v15+ 的 V3 priority 分支；新版 clean-room oracle 在固定七版本 140 局、118,358 帧上逐帧零分歧。两类证据共同确认标准 v15+ 的核心规则时代；`30.6.14`、`30.9.0`、`31.2.6` 的出生/城市公平性变化仍只记录为地图时代，不替代核心规则结论。
+这组公告没有提供完整的历史生效日期，但官方 bundle 已明确区分 v11–v14 的 legacy alternating 与 v15+ 的 V3 priority 分支。公开仓库只发布证据格式、decoder 和 oracle 代码；逐帧语义运行及其状态分歧报告保留在私有研究仓库。`30.6.14`、`30.9.0`、`31.2.6` 的出生/城市公平性变化仍只记录为地图时代，不替代核心规则结论。
 
 ## 本地 replay 时间分布
 
-以下是本地 API 缓存覆盖到的 decoded replay 分布（UTC），不是服务器完整历史，也不能单独证明玩法兼容：
+以下只描述格式时代的审计维度；本地 replay 文件、数量和时间分布属于私有研究资产，不随公开仓库发布：
 
 | replay 格式 | 最早 | 最晚 | 本地文件数 | 当前门控 |
 |---:|---|---|---:|---|
-| 15 | 2025-04-01 | 2025-12-20 | 774 | `modern-standard-1v1-v3`，地图时代未知 |
-| 16 | 2026-02-28 | 2026-04-23 | 979 | `modern-standard-1v1-v3`，地图时代未知 |
-| 18 | 2026-04-27 | 2026-06-18 | 1,391 | `modern-standard-1v1-v3`，地图时代未知 |
-| 19 | 2026-06-19 | 2026-07-18 | 197 | `current_teacher_format` |
+| 15 | 私有审计记录 | 私有审计记录 | 不公开 | 由私有 `VERSION_AUDIT` 控制 |
+| 16 | 私有审计记录 | 私有审计记录 | 不公开 | 由私有 `VERSION_AUDIT` 控制 |
+| 18 | 私有审计记录 | 私有审计记录 | 不公开 | 由私有 `VERSION_AUDIT` 控制 |
+| 19 | 私有审计记录 | 私有审计记录 | 不公开 | 由私有 `VERSION_AUDIT` 控制 |
 
-七版本新版语义回归清单为 v11/v13/v14/v15/v16/v18/v19 各 20 局，共 140 局、118,358 决策帧，JAX/clean-room JS oracle 状态分歧为 0；旧 116,726 帧结果仅保留为历史记录。
+七版本语义回归的选择清单、帧数和状态分歧报告属于私有研究结果；公开仓库只固定版本化运行接口和 fail-closed 规则。
 
 ## 核心边界与仍待补齐的时间信息
 
@@ -57,15 +57,12 @@
 
 ## 当前数据治理验收
 
-- 扩展教师集正在从标准 v15/v16/v18/v19 replay 重建；v15/v16/v18 进入训练，v19/latest-map
-  进入验证和当前地图强度评测。最终局数、帧数与确认/匿名赛事视角以 schema v3 manifest 为准。
-- schema v3 已严格绑定审计 SHA、导出器指纹、教师注册表 SHA 和逐局
-  `teacher_provenance_sha256`。旧字段缺失的 manifest、sidecar 或帧记录会失败关闭。
-- 旧的 43 局/28,196 帧 v19 manifest 只作为历史基线；扩展导出使用新审计、decoder 和教师视角
-  指纹，必须在完整分片完成后进行两次字节级校验。
-- `build_replay_provenance.py` 对所有队列按 `replay.id` 全局去重，当前覆盖 5,900 个唯一 ID；
-  5,899 个可解码，1 个以 `replay_id_mismatch` 稳定隔离。provenance catalog SHA 为
-  `b27f67a59cb78942e0cff60f0e0cfb5512c29b164afbf9910392d390f6923df5`。
+- 教师集、provenance catalog、schema v3 分片、数据锁和运行报告均属于私有研究资产；
+  公开仓库只保留生成器、审计器、锁校验和最小夹具。
+- schema v3 的公开契约绑定审计 SHA、导出器指纹、教师注册表 SHA 和逐局
+  `teacher_provenance_sha256`。旧字段缺失的 manifest、sidecar 或帧记录必须失败关闭。
+- `build_replay_provenance.py` 对输入队列按 `replay.id` 全局去重并记录稳定失败原因；
+  队列内容、catalog 数量和哈希不在公开仓库复制。
 - `audit_replay_behavior.py` 生成描述性行为事实，并对同回合动作执行可审计反事实比较：
   `legacy_alternating`（起始玩家为显式假设）、`modern_largest` 和 `modern_smallest`。
   只有预测顺序与观测顺序不同且最终状态哈希也不同的帧才计为可判别冲突；
@@ -73,18 +70,9 @@
 
 ## 已废止的 v16 时间假设扫描
 
-固定 catalog `b27f67a59cb78942e0cff60f0e0cfb5512c29b164afbf9910392d390f6923df5`，
-使用 `legacy_start_player=0`，扫描窗口为：
-
-| 窗口 | replay | 可判别冲突帧 | 唯一匹配假设 | selection SHA | 决策 |
-|---|---:|---:|---:|---|---|
-| 2026-03-14 至 2026-03-23 | 70 | 78 | 4 | `3c1d2aa87b2ab0d7b243b24037d8f41a5807e98fab724ccc27cd4059ad5af3b7` | `boundary_evidence_insufficient` |
-| 2026-04-06 至 2026-04-10 | 253 | 301 | 0 | `68c59d243b736d215779f48630d37be2452015e8f7ae33659ccc118f8df12ec1` | `boundary_evidence_insufficient` |
-
-该扫描把 2026 年 v16 空档误当作核心规则切换位置，且旧实现以序列化顺序构造观测状态，
-因此已标记为 `superseded_wrong_year_and_circular_observation`，不参与资格判断。两份完整 JSON 报告位于被 Git 忽略的
-`wrmbot/runs/boundary-v16-old-v2.json` 和 `wrmbot/runs/boundary-v16-new-v2.json`；
-仅保留作过程审计记录。
+此前关于 v16 时间空档的扫描已被标记为
+`superseded_wrong_year_and_circular_observation`，不参与资格判断。私有研究仓库保留其
+过程报告；公开仓库不发布 replay 数量、选择哈希或运行输出。
 
 边界报告也提供 `merge_boundary_reports`：只有两侧各至少 10 局、20 个已解析冲突帧，
 且没有未匹配证据时才返回 `boundary_candidate`；否则返回

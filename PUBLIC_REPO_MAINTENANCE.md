@@ -55,7 +55,8 @@ git -C .\wrmbot-public add .
 git -C .\wrmbot-public commit -m "chore: initialize public research preview"
 ```
 
-目前已完成本地初始提交：`6c5e48a`。尚未添加 GitHub `origin`，也未推送。
+目前已完成本地初始提交：`6c5e48a`；公开仓库当前基线为 `437797a`，并已配置
+`https://github.com/wklcoca/WrmBot.git` 的 `origin`。没有用户明确要求时，不自动推送。
 
 ## 5. 日常代码提交流程
 
@@ -115,10 +116,10 @@ git -C .\wrmbot-public status --short
 
 ## 7. 发布规则
 
-用户确认 GitHub 仓库名和可见性后，才添加远程：
+用户确认 GitHub 仓库名和可见性后才添加或使用远程；远程已存在时仍需明确要求才推送：
 
 ```powershell
-git -C .\wrmbot-public remote add origin <公开仓库地址>
+git -C .\wrmbot-public remote -v
 git -C .\wrmbot-public push -u origin main
 ```
 
@@ -162,8 +163,9 @@ git diff --stat
 
 ## 10. 当前本地基线
 
-- 公开仓库初始提交：`6c5e48a`；后续维护文档提交以 `git log` 为准。
-- 公开仓库核心测试：71 项通过；没有配置 GitHub `origin`，没有推送。
-- 研究仓库当前主分支已推进到 `b8ddb5bb`，工作树仍有未提交的 BC-v0 相关改动；
-  暂不自动同步任何未提交文件到公开仓库。
+- 公开仓库初始提交：`6c5e48a`；当前公开基线：`437797a`，后续维护提交以 `git log` 为准。
+- 本轮审计绑定迁移在公开工作树通过 225 项第一方测试；提交前仍须复核 `git diff --check`
+  和公开文件清单。
+- 私有研究仓库的 replay、标签、checkpoint、运行报告和未提交差异不自动同步到公开仓库；
+  研究报告只记录对应的 public SHA、数据锁和运行限制。
 - 公开发布前，必须逐项审阅 `git status --short` 列出的差异，并决定哪些进入公开提交。

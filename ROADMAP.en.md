@@ -14,12 +14,14 @@ provenance remain in the private research repository.
 - Semantic audits and deterministic validation across seven replay versions.
 - BC-v0 tensor interfaces, resumable training, deterministic offline evaluation, and the
   `BCPolicy` adapter.
+- Dataset-lock and `--frame-audit` binding, physical-frame exclusion, and fail-closed handling
+  for perspectives with no valid audited frames.
 - License, third-party, contribution, and two-repository maintenance documentation.
 
 ## In progress
 
-- Full test re-validation for the latest BC-v0 and paired-evaluation changes.
-- Real-label sanity/resume and held-out replay/player/v19 evaluation.
+- Real-label sanity/resume, audit manifests, and held-out replay/player/v19 evaluation in the
+  private research repository.
 - Formal multi-epoch training and checkpoint promotion.
 - Formal paired win rate and confidence intervals for BCPolicy versus the fixed rule brain.
 - `GATHER` transfer coverage, history/belief memory, and end-to-end performance acceptance.
@@ -35,4 +37,3 @@ provenance remain in the private research repository.
 A 32-frame overfit or a single smoke run only shows that an interface works. It does not establish
 generalization or practical strength. Every public result must state the code commit, data slice,
 seed, number of games, confidence interval, and known limitations.
-
