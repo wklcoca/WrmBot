@@ -44,15 +44,17 @@ python -m pip install -e ".\wrmbot[test,ml]"
 | `数据集/` | 公开下载/解码脚本，不含原始或解码 replay |
 | `docs/` | 规则版本审计、架构和上游来源说明 |
 | `ROADMAP.md` | 面向公开读者的当前路线图 |
+| `总体计划.md` / `总体计划.en.md` | 中英文总体计划入口 |
 | `PUBLIC_REPO_MAINTENANCE.md` | 双仓库维护、提交和发布规则 |
 
 ## 从哪里开始读
 
 1. [ROADMAP.md](ROADMAP.md)：项目现在做到哪一步、下一步做什么。
-2. [wrmbot/README.md](wrmbot/README.md)：第一方包的规则层、ML 接口和测试说明。
-3. [规则引导型混合 Bot 架构设计](docs/规则引导型混合Bot架构设计.md)：设计边界。
-4. [双仓库维护手册](PUBLIC_REPO_MAINTENANCE.md)：后续如何提交代码和维护私有研究仓库。
-5. [贡献指南](CONTRIBUTING.md)：如何推荐公开玩家或提交代码。
+2. [总体计划.md](总体计划.md)：中英文总体计划入口。
+3. [wrmbot/README.md](wrmbot/README.md)：第一方包的规则层、ML 接口和测试说明。
+4. [规则引导型混合 Bot 架构设计](docs/规则引导型混合Bot架构设计.md)：设计边界。
+5. [双仓库维护手册](PUBLIC_REPO_MAINTENANCE.md)：后续如何提交代码和维护私有研究仓库。
+6. [贡献指南](CONTRIBUTING.md)：如何推荐公开玩家或提交代码。
 
 ## 许可和数据边界
 
