@@ -97,12 +97,14 @@ def test_collect_teacher_replays_accepts_discovery_only_championship_queue(tmp_p
     decoded, meta = tmp_path / "decoded", tmp_path / "meta"
     folder = decoded / "champions_锦标赛"
     folder.mkdir(parents=True); meta.mkdir(parents=True)
-    payload = replay("champ", ["Mithraaaa", "other"], version=19)
+    payload = replay("champ", ["verified-champion-fixture", "other"], version=19)
     (folder / "champ.gioreplay").write_text(json.dumps(payload), encoding="utf-8")
     (meta / "queue_champions_锦标赛.json").write_text(
         json.dumps([{"id": "champ", "done": True}]), encoding="utf-8"
     )
-    (meta / "verified_pool.json").write_text(json.dumps({"Mithraaaa": {}}), encoding="utf-8")
+    (meta / "verified_pool.json").write_text(
+        json.dumps({"verified-champion-fixture": {}}), encoding="utf-8"
+    )
     teachers, skipped = collect_teacher_replays(decoded, meta_root=meta)
     assert [(item.replay_id, item.teacher_role, item.teacher_player) for item in teachers] == [
         ("champ", "champion_human", 0),
@@ -116,7 +118,7 @@ def test_championship_queue_preserves_verified_and_discovery_evidence(tmp_path) 
     folder = decoded / "champions_锦标赛"
     folder.mkdir(parents=True); meta.mkdir(parents=True)
     for replay_id in ("verified", "discovery"):
-        payload = replay(replay_id, ["Mithraaaa", "other"])
+        payload = replay(replay_id, ["verified-champion-fixture", "other"])
         (folder / f"{replay_id}.gioreplay").write_text(json.dumps(payload), encoding="utf-8")
     (meta / "queue_champions_锦标赛.json").write_text(
         json.dumps([
@@ -128,7 +130,9 @@ def test_championship_queue_preserves_verified_and_discovery_evidence(tmp_path) 
         json.dumps({"schema_version": 1, "events": {"S44": {"replay_ids": ["verified"]}}}),
         encoding="utf-8",
     )
-    (meta / "verified_pool.json").write_text(json.dumps({"Mithraaaa": {}}), encoding="utf-8")
+    (meta / "verified_pool.json").write_text(
+        json.dumps({"verified-champion-fixture": {}}), encoding="utf-8"
+    )
     teachers, skipped = collect_teacher_replays(decoded, meta_root=meta)
     evidence = {
         item.replay_id: item.championship_evidence_status for item in teachers

@@ -22,6 +22,7 @@ STATUS_FILE = os.path.join(META, 'champions_queue_status.json')
 DETAIL_FILE = os.path.join(META, 'champions明细.json')
 REFRESH_FAILURE_FILE = os.path.join(META, 'refresh_failures.json')
 REFRESH_STATUS_FILE = os.path.join(META, 'refresh_status.json')
+TEACHER_SOURCES_FILE = os.path.join(META, 'teacher_sources_private.json')
 
 def in_season(g, s):
     return SEASONS[s] - 3600*1000 <= g['started'] <= SEASONS[s] + WINDOW
@@ -115,23 +116,71 @@ def _official_ids():
         result[event_id] = sorted(set(ids))
     return result
 
-AJ = ['Average Joe', 'L_7d_gae90_30k_ema']
 
-CHAMPIONS = {  # 玩家 -> 要抓的赛季
-    'im srry..': ['S40'], 'Caxpjn': ['S32','S39'], 'Love in a Puff': ['S44'],
-    'GoldenKela': ['S42'], 'steals leader3': ['S43'], 'so far away': ['S41'],
-    'inuianguan': ['S35'], 'picnocels': ['S36'], 'Mithraaaa': ['S30','S37'],
-    '5v5 player': ['S38'], 'Panda Rongrong': ['S33'],
-    'zzd233': ['S36'], 'peacemaker 2': ['S31','S32','S33','S34','S35','S36','S37','S39','S40'],
-    'Yhebzvan': ['S40'],
-}
+def _teacher_sources(path):
+    """Load private player identities without embedding them in public source."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            value = json.load(handle)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict) or value.get('schema_version') != 1:
+        return None
+    accounts = value.get('primary_teacher_accounts')
+    mentor = value.get('mentor')
+    archive = value.get('championship_archive')
+    champions = value.get('champions')
+    if (
+        not isinstance(accounts, list) or not accounts
+        or any(not isinstance(item, str) or not item for item in accounts)
+        or not isinstance(mentor, dict)
+        or not isinstance(archive, dict)
+        or not isinstance(champions, dict)
+    ):
+        return None
+    for item in (mentor, archive):
+        if (
+            not isinstance(item.get('player'), str) or not item['player']
+            or not isinstance(item.get('seasons'), list) or not item['seasons']
+            or any(season not in SEASONS for season in item['seasons'])
+        ):
+            return None
+    for player, seasons in champions.items():
+        if (
+            not isinstance(player, str) or not player
+            or not isinstance(seasons, list) or not seasons
+            or any(season not in SEASONS for season in seasons)
+        ):
+            return None
+    return {
+        'primary_teacher_accounts': list(accounts),
+        'mentor': {'player': mentor['player'], 'seasons': list(mentor['seasons'])},
+        'championship_archive': {
+            'player': archive['player'], 'seasons': list(archive['seasons'])
+        },
+        'champions': {player: list(seasons) for player, seasons in champions.items()},
+    }
 
 def main(
     *,
     refresh=False,
     list_timeout=20.0,
     list_retries=3,
+    teacher_sources_file=None,
 ):
+    sources_path = teacher_sources_file or TEACHER_SOURCES_FILE
+    sources = _teacher_sources(sources_path)
+    if sources is None:
+        _atomic_json(REFRESH_STATUS_FILE, {
+            'schema_version': 1,
+            'status': 'missing_or_invalid_teacher_sources',
+            'teacher_sources_file': os.path.basename(sources_path),
+        })
+        return
+    primary_accounts = sources['primary_teacher_accounts']
+    mentor = sources['mentor']
+    archive = sources['championship_archive']
+    champions = sources['champions']
     failures = _load_json(REFRESH_FAILURE_FILE, [])
     if not isinstance(failures, list):
         failures = []
@@ -189,7 +238,7 @@ def main(
     aj_games, anti_aj = [], []
     aj_successes = 0
     try:
-      for acc in AJ:
+      for acc in primary_accounts:
         account_games = fetch_source(acc)
         if account_games is None:
             continue
@@ -199,7 +248,7 @@ def main(
                 continue
             aj_games.append(g)
             winner = g['ranking'][0]['name'] if g['ranking'] else None
-            if winner and winner not in AJ:
+            if winner and winner not in primary_accounts:
                 anti_aj.append(g)
     except KeyboardInterrupt:
         status['status'] = 'interrupted'
@@ -211,31 +260,36 @@ def main(
         build_queue('antiaj_人类胜AJ', anti_aj)
     print(f'averagejoe: {len(aj_games)} 场 | 人类胜AJ: {len(anti_aj)} 场')
 
-    # 2) 师傅 S40
-    g40_source = fetch_source('im srry..')
-    if g40_source is not None:
-        g40 = [g for g in g40_source if in_season(g, 'S40')]
-        build_queue('imsrry_S40', g40)
+    # 2) 单独导师来源
+    mentor_source = fetch_source(mentor['player'])
+    if mentor_source is not None:
+        mentor_games = [
+            g for g in mentor_source
+            if any(in_season(g, season) for season in mentor['seasons'])
+        ]
+        build_queue('mentor_reference', mentor_games)
     else:
-        g40 = None
-    print(f'im srry.. S40: {len(g40 or [])} 场')
+        mentor_games = None
+    print(f'mentor reference: {len(mentor_games or [])} 场')
 
-    # 3) 吐司 S30–S37 锦标赛
-    mt_source = fetch_source('MeltedToast')
-    if mt_source is not None:
-        mt = [g for g in mt_source
-              if any(in_season(g, s) for s in ['S30','S31','S32','S33','S34','S35','S36','S37'])]
-        build_queue('meltedtoast_锦标赛', mt)
+    # 3) 历史赛事归档来源
+    archive_source = fetch_source(archive['player'])
+    if archive_source is not None:
+        archive_games = [
+            g for g in archive_source
+            if any(in_season(g, season) for season in archive['seasons'])
+        ]
+        build_queue('championship_archive', archive_games)
     else:
-        mt = None
-    print(f'MeltedToast S30-S37 锦标赛: {len(mt or [])} 场')
+        archive_games = None
+    print(f'championship archive: {len(archive_games or [])} 场')
 
     # 4) 现役冠军锦标赛合集。日期窗口只建立发现池；没有官方精确
     # replay ID 证据时，绝不把发现结果写入教师队列。
     allch, detail = [], {}
     discovery_successes = 0
     try:
-      for p, seasons in CHAMPIONS.items():
+      for p, seasons in champions.items():
         source_games = fetch_source(p)
         if source_games is None:
             continue
@@ -327,9 +381,11 @@ if __name__ == '__main__':
     parser.add_argument('--refresh', action='store_true')
     parser.add_argument('--list-timeout', type=float, default=20.0)
     parser.add_argument('--list-retries', type=int, default=3)
+    parser.add_argument('--teacher-sources', default=TEACHER_SOURCES_FILE)
     args = parser.parse_args()
     main(
         refresh=args.refresh,
         list_timeout=args.list_timeout,
         list_retries=args.list_retries,
+        teacher_sources_file=args.teacher_sources,
     )

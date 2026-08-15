@@ -13,6 +13,7 @@
 数据集/meta/refresh_failures.json
 数据集/meta/refresh_status.json
 数据集/meta/champions_queue_status.json
+数据集/meta/teacher_sources_private.json
 venv/
 
 # Local credentials and experiment outputs

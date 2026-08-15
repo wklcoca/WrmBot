@@ -30,6 +30,26 @@ _PROVENANCE = _load(
 )
 
 
+def _configure_queue_sources(queue_builder, root: Path) -> None:
+    path = root / "teacher-sources-private.json"
+    path.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "primary_teacher_accounts": ["fixture-primary", "fixture-primary-alt"],
+            "mentor": {"player": "fixture-mentor", "seasons": ["S40"]},
+            "championship_archive": {
+                "player": "fixture-archive", "seasons": ["S30", "S31"]
+            },
+            "champions": {
+                "fixture-champion": ["S44"],
+                "fixture-champion-offline": ["S44"],
+            },
+        }),
+        encoding="utf-8",
+    )
+    queue_builder.TEACHER_SOURCES_FILE = str(path)
+
+
 def test_queue_merge_is_deduplicated_and_atomically_readable(tmp_path: Path) -> None:
     _DOWNLOADER.META = str(tmp_path)
     first = _DOWNLOADER.build_queue("source", [{"id": "a"}, {"id": "b"}])
@@ -218,7 +238,7 @@ def test_provenance_preserves_unverified_championship_evidence(tmp_path: Path) -
         "id": "champ",
         "mapWidth": 2,
         "mapHeight": 2,
-        "usernames": ["Mithraaaa", "other"],
+        "usernames": ["verified-champion-fixture", "other"],
         "generals": [0, 3],
         "mountains": [],
         "cities": [],
@@ -235,7 +255,9 @@ def test_provenance_preserves_unverified_championship_evidence(tmp_path: Path) -
     (meta / "queue_champions_\u9526\u6807\u8d5b.json").write_text(
         json.dumps([{"id": "champ", "done": True}]), encoding="utf-8"
     )
-    (meta / "verified_pool.json").write_text(json.dumps({"Mithraaaa": {}}), encoding="utf-8")
+    (meta / "verified_pool.json").write_text(
+        json.dumps({"verified-champion-fixture": {}}), encoding="utf-8"
+    )
     audit = Path(__file__).parents[2] / "docs" / "replay-version-audit.example.json"
     result = _PROVENANCE.build_catalog(decoded.parent, meta, audit, raw.parent)
     row = result["replays"][0]
@@ -264,11 +286,36 @@ def test_fetch_list_uses_bounded_timeout_and_stable_failure(monkeypatch, tmp_pat
     assert calls == [0.01, 0.01]
 
 
+def test_queue_builder_requires_private_teacher_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    queue_builder = _load(
+        "dataset_queue_builder_private_sources",
+        Path(__file__).parents[2] / "数据集" / "构建队列.py",
+    )
+    queue_builder.REFRESH_STATUS_FILE = str(tmp_path / "refresh-status.json")
+    monkeypatch.setattr(
+        queue_builder,
+        "fetch_list",
+        lambda *_args, **_kwargs: pytest.fail("network must not run without sources"),
+    )
+    queue_builder.main(teacher_sources_file=str(tmp_path / "missing.json"))
+    status = json.loads(
+        (tmp_path / "refresh-status.json").read_text(encoding="utf-8")
+    )
+    assert status == {
+        "schema_version": 1,
+        "status": "missing_or_invalid_teacher_sources",
+        "teacher_sources_file": "missing.json",
+    }
+
+
 def test_refresh_status_and_failure_are_resumable(tmp_path: Path, monkeypatch) -> None:
     queue_builder = _load(
         "dataset_queue_builder_status",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -276,11 +323,11 @@ def test_refresh_status_and_failure_are_resumable(tmp_path: Path, monkeypatch) -
     queue_builder.REFRESH_FAILURE_FILE = str(tmp_path / "failures.json")
     queue_builder.REFRESH_STATUS_FILE = str(tmp_path / "refresh-status.json")
     (tmp_path / "failures.json").write_text(json.dumps([
-        {"source": "Average Joe", "stage": "player_list", "reason": "list_timeout", "attempts": 2}
+        {"source": "fixture-primary", "stage": "player_list", "reason": "list_timeout", "attempts": 2}
     ]), encoding="utf-8")
 
     def fetch(name, **kwargs):
-        if name == "Average Joe":
+        if name == "fixture-primary":
             raise queue_builder.ListFetchError(name, "list_timeout")
         return []
 
@@ -290,7 +337,7 @@ def test_refresh_status_and_failure_are_resumable(tmp_path: Path, monkeypatch) -
     status = json.loads((tmp_path / "refresh-status.json").read_text(encoding="utf-8"))
     failures = json.loads((tmp_path / "failures.json").read_text(encoding="utf-8"))
     assert status["status"] == "completed"
-    assert "Average Joe" in status["failed_sources"]
+    assert "fixture-primary" in status["failed_sources"]
     assert failures[0]["attempts"] == 3
 
     def recovered(name, **kwargs):
@@ -301,7 +348,7 @@ def test_refresh_status_and_failure_are_resumable(tmp_path: Path, monkeypatch) -
     status = json.loads((tmp_path / "refresh-status.json").read_text(encoding="utf-8"))
     failures = json.loads((tmp_path / "failures.json").read_text(encoding="utf-8"))
     assert status["failed_sources"] == []
-    assert not any(item["source"] == "Average Joe" for item in failures)
+    assert not any(item["source"] == "fixture-primary" for item in failures)
 
 
 def test_offline_refresh_preserves_existing_discovery_pool(tmp_path: Path, monkeypatch) -> None:
@@ -309,6 +356,7 @@ def test_offline_refresh_preserves_existing_discovery_pool(tmp_path: Path, monke
         "dataset_queue_builder_preserve_discovery",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -332,6 +380,7 @@ def test_partial_refresh_merges_new_discovery_without_dropping_old(tmp_path: Pat
         "dataset_queue_builder_merge_discovery",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -343,13 +392,13 @@ def test_partial_refresh_merges_new_discovery_without_dropping_old(tmp_path: Pat
     }), encoding="utf-8")
 
     def fetch(name, **kwargs):
-        if name == "Average Joe":
+        if name == "fixture-primary":
             return []
-        if name == "L_7d_gae90_30k_ema":
+        if name == "fixture-primary-alt":
             return []
-        if name == "im srry.." or name == "MeltedToast":
+        if name == "fixture-mentor" or name == "fixture-archive":
             return []
-        if name == "Caxpjn":
+        if name == "fixture-champion-offline":
             raise queue_builder.ListFetchError(name, "list_timeout")
         return [{"id": "new", "started": queue_builder.SEASONS["S44"], "type": "1v1"}]
 
@@ -367,6 +416,7 @@ def test_failed_refresh_preserves_existing_queues_and_champion_detail(tmp_path: 
         "dataset_queue_builder_preserve_metadata",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -374,7 +424,6 @@ def test_failed_refresh_preserves_existing_queues_and_champion_detail(tmp_path: 
     queue_builder.DETAIL_FILE = str(tmp_path / "champions-detail.json")
     queue_builder.REFRESH_FAILURE_FILE = str(tmp_path / "failures.json")
     queue_builder.REFRESH_STATUS_FILE = str(tmp_path / "refresh-status.json")
-    queue_builder.CHAMPIONS = {"champion": ["S44"]}
     build_calls = []
     monkeypatch.setattr(queue_builder, "build_queue", lambda *args, **kwargs: build_calls.append(args))
     (tmp_path / "queue_averagejoe.json").write_text('[{"id":"old-aj","done":true}]', encoding="utf-8")
@@ -408,6 +457,7 @@ def test_championship_discovery_requires_official_replay_ids(tmp_path: Path, mon
         "dataset_queue_builder",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official_championship_replays.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery_champions.json")
@@ -425,6 +475,7 @@ def test_official_championship_ids_require_versioned_event_manifest(tmp_path: Pa
         "dataset_queue_builder_manifest",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -443,6 +494,7 @@ def test_official_championship_ids_require_evidence_hash(tmp_path: Path, monkeyp
         "dataset_queue_builder_evidence",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -470,6 +522,7 @@ def test_queue_refresh_isolates_player_list_failure(tmp_path: Path, monkeypatch)
         "dataset_queue_builder_isolated",
         Path(__file__).parents[2] / "数据集" / "构建队列.py",
     )
+    _configure_queue_sources(queue_builder, tmp_path)
     queue_builder.META = str(tmp_path)
     queue_builder.OFFICIAL_REPLAY_FILE = str(tmp_path / "official.json")
     queue_builder.DISCOVERY_FILE = str(tmp_path / "discovery.json")
@@ -477,7 +530,7 @@ def test_queue_refresh_isolates_player_list_failure(tmp_path: Path, monkeypatch)
     queue_builder.REFRESH_FAILURE_FILE = str(tmp_path / "failures.json")
 
     def fetch(name, **kwargs):
-        if name == "Average Joe":
+        if name == "fixture-primary":
             raise RuntimeError("offline")
         return []
 
@@ -485,4 +538,4 @@ def test_queue_refresh_isolates_player_list_failure(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(queue_builder, "build_queue", lambda *args, **kwargs: [])
     queue_builder.main(refresh=True)
     failures = json.loads((tmp_path / "failures.json").read_text(encoding="utf-8"))
-    assert failures[0]["source"] == "Average Joe"
+    assert failures[0]["source"] == "fixture-primary"
