@@ -1,0 +1,9 @@
+# Python 3.12 CPU environment validated for WrmBot cloud fallback.
+jax==0.11.0
+jaxlib==0.11.0
+equinox==0.13.8
+optax==0.2.8
+numpy==2.5.1
+pytest==9.1.1
+requests==2.34.2
+generals-bots @ https://github.com/strakam/generals-bots/archive/9e3b9d13cca51caa1bb07db48bb85c9e90ce0462.zip#sha256=8aa3593bb1a309eb5a45188c74308e6137a48a8acc73f16298d2d79e69b1d523

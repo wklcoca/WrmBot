@@ -3,6 +3,7 @@
 *.py[cod]
 **/.pytest_cache/
 .pytest-tmp/
+.codex-tmp/
 **/.mypy_cache/
 **/.ruff_cache/
 .venv/
