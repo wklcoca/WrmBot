@@ -31,8 +31,11 @@ from wrmbot.ml import (
     build_bcv1_sequence,
     canonical_json_bytes,
     collate_bcv1_sequences,
+    commit_plan_generation,
     initialize_run,
+    resume_plan_generation,
     resume_generation,
+    stage_plan_generation,
     write_generation,
 )
 
@@ -682,3 +685,125 @@ def test_24_single_index_preserves_latest_and_best_and_resume_equivalence(tmp_pa
     assert json.loads((control / "generation-index.json").read_text()) == json.loads(
         (resumed / "generation-index.json").read_text()
     )
+
+
+def _plan_pair(locked_fixture) -> tuple[bytes, bytes]:
+    root, lock_path, audit_path = locked_fixture
+    train = _training_sampler(
+        root, lock_path, audit_path, seed=0, batch_size=4
+    ).plan_epoch(0)
+    validation = _validation_reader(
+        root, lock_path, audit_path, batch_size=4
+    ).build_plan()
+    return train.to_bytes(), validation.to_bytes()
+
+
+def _generation_files(root: Path, generation: str) -> dict[str, bytes]:
+    generation_root = root / "generations" / generation
+    return {
+        path.name: path.read_bytes()
+        for path in sorted(generation_root.iterdir())
+        if path.is_file()
+    }
+
+
+def test_25_plan_generation_stages_deterministically_before_atomic_commit(
+    locked_fixture, tmp_path
+) -> None:
+    train, validation = _plan_pair(locked_fixture)
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    manifest = dict(_run_manifest(), artifact="sequence-plan")
+    for root in (left, right):
+        initialize_run(root, manifest, resume=False)
+    left_name = stage_plan_generation(
+        left, train_plan_bytes=train, validation_plan_bytes=validation
+    )
+    right_name = stage_plan_generation(
+        right, train_plan_bytes=train, validation_plan_bytes=validation
+    )
+    assert left_name == right_name
+    assert _generation_files(left, left_name) == _generation_files(right, right_name)
+    assert not (left / "generation-index.json").exists()
+    assert not list((left / "generations" / left_name).glob("*.eqx"))
+    committed = commit_plan_generation(left, left_name)
+    resumed = resume_plan_generation(left, manifest)
+    assert resumed is not None
+    assert resumed.name == committed.name == left_name
+    assert resumed.train_plan["mode"] == "train"
+    assert resumed.validation_plan["mode"] == "validation"
+
+
+@pytest.mark.parametrize(
+    "interrupt", ("train_plan", "validation_plan", "manifest", "directory")
+)
+def test_26_plan_generation_interrupts_never_publish_an_index(
+    locked_fixture, tmp_path, interrupt: str
+) -> None:
+    train, validation = _plan_pair(locked_fixture)
+    root = tmp_path / interrupt
+    manifest = dict(_run_manifest(), artifact="sequence-plan")
+    initialize_run(root, manifest, resume=False)
+    with pytest.raises(RuntimeError, match=f"plan_generation_interrupt_after_{interrupt}"):
+        stage_plan_generation(
+            root,
+            train_plan_bytes=train,
+            validation_plan_bytes=validation,
+            interrupt_after=interrupt,
+        )
+    assert resume_plan_generation(root, manifest) is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    (
+        "train-sequence-plan.json",
+        "validation-sequence-plan.json",
+        "generation-manifest.json",
+        "generation-index.json",
+        "run-manifest.json",
+    ),
+)
+def test_27_plan_generation_tampering_fails_closed(
+    locked_fixture, tmp_path, target: str
+) -> None:
+    train, validation = _plan_pair(locked_fixture)
+    root = tmp_path / target.replace(".", "-")
+    manifest = dict(_run_manifest(), artifact="sequence-plan")
+    initialize_run(root, manifest, resume=False)
+    name = stage_plan_generation(
+        root, train_plan_bytes=train, validation_plan_bytes=validation
+    )
+    commit_plan_generation(root, name)
+    path = (
+        root / target
+        if target in ("generation-index.json", "run-manifest.json")
+        else root / "generations" / name / target
+    )
+    path.write_bytes(path.read_bytes() + b"tamper")
+    with pytest.raises(GenerationError):
+        resume_plan_generation(root, manifest)
+
+
+@pytest.mark.parametrize("fault", ("mode", "dataset_lock", "batch_size"))
+def test_28_plan_generation_rejects_cross_plan_binding_mismatch(
+    locked_fixture, tmp_path, fault: str
+) -> None:
+    train, validation = _plan_pair(locked_fixture)
+    value = json.loads(validation)
+    if fault == "mode":
+        value["mode"] = "train"
+    elif fault == "dataset_lock":
+        value["dataset_lock_sha256"] = "0" * 64
+    else:
+        value["batch_size"] += 1
+    root = tmp_path / fault
+    initialize_run(
+        root, dict(_run_manifest(), artifact="sequence-plan"), resume=False
+    )
+    with pytest.raises(GenerationError):
+        stage_plan_generation(
+            root,
+            train_plan_bytes=train,
+            validation_plan_bytes=canonical_json_bytes(value),
+        )

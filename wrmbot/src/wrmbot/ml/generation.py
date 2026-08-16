@@ -16,6 +16,8 @@ from .sequence import canonical_json_bytes
 
 GENERATION_INDEX_SCHEMA = 1
 GENERATION_MANIFEST_SCHEMA = 1
+PLAN_GENERATION_INDEX_SCHEMA = 1
+PLAN_GENERATION_MANIFEST_SCHEMA = 1
 Writer = Callable[[Path], None]
 
 
@@ -29,6 +31,15 @@ class LoadedGeneration:
     root: Path
     state: dict[str, Any]
     sequence_plan: dict[str, Any]
+    manifest: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedPlanGeneration:
+    name: str
+    root: Path
+    train_plan: dict[str, Any]
+    validation_plan: dict[str, Any]
     manifest: dict[str, Any]
 
 
@@ -77,6 +88,45 @@ def _read_canonical_json(path: Path, reason: str) -> dict[str, Any]:
     if not isinstance(value, dict) or raw != canonical_json_bytes(value):
         raise GenerationError(reason)
     return value
+
+
+def _read_plan_bytes(value: bytes, mode: str) -> dict[str, Any]:
+    try:
+        plan = json.loads(value.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise GenerationError("invalid_sequence_plan") from exc
+    if (
+        not isinstance(plan, dict)
+        or plan.get("schema") != 1
+        or plan.get("mode") != mode
+        or value != canonical_json_bytes(plan)
+    ):
+        raise GenerationError("invalid_sequence_plan")
+    return plan
+
+
+def _plan_binding(
+    train_plan: Mapping[str, Any], validation_plan: Mapping[str, Any]
+) -> dict[str, Any]:
+    keys = (
+        "assignments_sha256",
+        "batch_size",
+        "dataset_lock_sha256",
+        "frame_audit_sha256",
+        "labels_manifest_sha256",
+        "sampler_fingerprint",
+        "tbptt_steps",
+    )
+    binding = {key: train_plan.get(key) for key in keys}
+    if any(validation_plan.get(key) != value for key, value in binding.items()):
+        raise GenerationError("sequence_plan_binding_mismatch")
+    if (
+        any(value is None for value in binding.values())
+        or not isinstance(train_plan.get("sample_keys_sha256"), str)
+        or not isinstance(validation_plan.get("sample_keys_sha256"), str)
+    ):
+        raise GenerationError("invalid_sequence_plan")
+    return binding
 
 
 def initialize_run(
@@ -157,6 +207,161 @@ def resume_generation(
         if loaded.state.get("run_manifest_sha256") != run_sha:
             raise GenerationError("generation_run_manifest_mismatch")
     return latest, best
+
+
+def _read_plan_index(root: Path) -> dict[str, Any] | None:
+    path = root / "generation-index.json"
+    if not path.is_file():
+        return None
+    value = _read_canonical_json(path, "invalid_plan_generation_index")
+    if (
+        value.get("schema") != PLAN_GENERATION_INDEX_SCHEMA
+        or value.get("kind") != "sequence-plan"
+        or not isinstance(value.get("generation"), str)
+    ):
+        raise GenerationError("invalid_plan_generation_index")
+    return value
+
+
+def load_plan_generation(
+    output_dir: str | Path, generation_name: str
+) -> LoadedPlanGeneration:
+    if (
+        Path(generation_name).name != generation_name
+        or not generation_name.startswith("plan-generation-")
+    ):
+        raise GenerationError("invalid_plan_generation_name")
+    output = Path(output_dir)
+    root = output / "generations" / generation_name
+    manifest = _read_canonical_json(
+        root / "generation-manifest.json", "incomplete_plan_generation"
+    )
+    try:
+        train_bytes = (root / "train-sequence-plan.json").read_bytes()
+        validation_bytes = (root / "validation-sequence-plan.json").read_bytes()
+    except OSError as exc:
+        raise GenerationError("incomplete_plan_generation") from exc
+    train_plan = _read_plan_bytes(train_bytes, "train")
+    validation_plan = _read_plan_bytes(validation_bytes, "validation")
+    binding = _plan_binding(train_plan, validation_plan)
+    expected = {
+        **binding,
+        "kind": "sequence-plan",
+        "run_manifest_sha256": _sha(output / "run-manifest.json"),
+        "schema": PLAN_GENERATION_MANIFEST_SCHEMA,
+        "train_plan_sha256": sha256(train_bytes).hexdigest(),
+        "train_sample_keys_sha256": train_plan["sample_keys_sha256"],
+        "validation_plan_sha256": sha256(validation_bytes).hexdigest(),
+        "validation_sample_keys_sha256": validation_plan["sample_keys_sha256"],
+    }
+    digest = sha256(canonical_json_bytes(expected)).hexdigest()
+    expected_name = f"plan-generation-{digest[:20]}"
+    expected["generation"] = expected_name
+    if generation_name != expected_name or manifest != expected:
+        raise GenerationError("plan_generation_hash_mismatch")
+    return LoadedPlanGeneration(
+        generation_name, root, train_plan, validation_plan, manifest
+    )
+
+
+def stage_plan_generation(
+    output_dir: str | Path,
+    *,
+    train_plan_bytes: bytes,
+    validation_plan_bytes: bytes,
+    interrupt_after: str | None = None,
+) -> str:
+    """Write a plan-only generation without making it authoritative."""
+
+    allowed = {None, "train_plan", "validation_plan", "manifest", "directory"}
+    if interrupt_after not in allowed:
+        raise GenerationError("invalid_plan_generation_interrupt")
+    if not isinstance(train_plan_bytes, bytes) or not isinstance(
+        validation_plan_bytes, bytes
+    ):
+        raise GenerationError("invalid_sequence_plan_bytes")
+    train_plan = _read_plan_bytes(train_plan_bytes, "train")
+    validation_plan = _read_plan_bytes(validation_plan_bytes, "validation")
+    binding = _plan_binding(train_plan, validation_plan)
+    root = Path(output_dir)
+    run_manifest = root / "run-manifest.json"
+    _read_canonical_json(run_manifest, "missing_run_manifest")
+    if _read_plan_index(root) is not None:
+        raise GenerationError("plan_generation_already_committed")
+
+    generations = root / "generations"
+    generations.mkdir(parents=True, exist_ok=True)
+    temporary = Path(
+        tempfile.mkdtemp(prefix=".plan-generation-", dir=generations)
+    )
+    _atomic_bytes(temporary / "train-sequence-plan.json", train_plan_bytes)
+    if interrupt_after == "train_plan":
+        raise RuntimeError("plan_generation_interrupt_after_train_plan")
+    _atomic_bytes(
+        temporary / "validation-sequence-plan.json", validation_plan_bytes
+    )
+    if interrupt_after == "validation_plan":
+        raise RuntimeError("plan_generation_interrupt_after_validation_plan")
+    content = {
+        **binding,
+        "kind": "sequence-plan",
+        "run_manifest_sha256": _sha(run_manifest),
+        "schema": PLAN_GENERATION_MANIFEST_SCHEMA,
+        "train_plan_sha256": sha256(train_plan_bytes).hexdigest(),
+        "train_sample_keys_sha256": train_plan["sample_keys_sha256"],
+        "validation_plan_sha256": sha256(validation_plan_bytes).hexdigest(),
+        "validation_sample_keys_sha256": validation_plan[
+            "sample_keys_sha256"
+        ],
+    }
+    digest = sha256(canonical_json_bytes(content)).hexdigest()
+    name = f"plan-generation-{digest[:20]}"
+    content["generation"] = name
+    _atomic_json(temporary / "generation-manifest.json", content)
+    if interrupt_after == "manifest":
+        raise RuntimeError("plan_generation_interrupt_after_manifest")
+    destination = generations / name
+    if destination.exists():
+        existing = load_plan_generation(root, name)
+        if existing.manifest != content:
+            raise GenerationError("plan_generation_collision")
+        shutil.rmtree(temporary)
+    else:
+        os.replace(temporary, destination)
+    if interrupt_after == "directory":
+        raise RuntimeError("plan_generation_interrupt_after_directory")
+    load_plan_generation(root, name)
+    return name
+
+
+def commit_plan_generation(
+    output_dir: str | Path, generation_name: str
+) -> LoadedPlanGeneration:
+    """Atomically make one previously staged plan generation authoritative."""
+
+    root = Path(output_dir)
+    if _read_plan_index(root) is not None:
+        raise GenerationError("plan_generation_already_committed")
+    loaded = load_plan_generation(root, generation_name)
+    index = {
+        "generation": generation_name,
+        "kind": "sequence-plan",
+        "schema": PLAN_GENERATION_INDEX_SCHEMA,
+    }
+    _atomic_json(root / "generation-index.json", index)
+    return load_plan_generation(root, generation_name)
+
+
+def resume_plan_generation(
+    output_dir: str | Path,
+    expected_run_manifest: Mapping[str, Any],
+) -> LoadedPlanGeneration | None:
+    root = Path(output_dir)
+    initialize_run(root, expected_run_manifest, resume=True)
+    index = _read_plan_index(root)
+    if index is None:
+        return None
+    return load_plan_generation(root, index["generation"])
 
 
 def write_generation(
