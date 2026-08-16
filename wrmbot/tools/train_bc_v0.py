@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 import equinox as eqx
 import jax
@@ -37,6 +39,177 @@ from wrmbot.ml import (
 
 def _sha(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
+
+
+def _json_bytes(value: object) -> bytes:
+    return (json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ) + "\n").encode("utf-8")
+
+
+def _atomic_bytes(path: Path, value: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(value)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _atomic_json(path: Path, value: object) -> None:
+    _atomic_bytes(path, _json_bytes(value))
+
+
+def _atomic_copy(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{destination.name}-", suffix=".tmp", dir=destination.parent
+    )
+    os.close(fd)
+    try:
+        shutil.copyfile(source, temporary)
+        with open(temporary, "r+b") as handle:
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _training_config(
+    *, seed: int, batch_size: int, learning_rate: float,
+    steps_per_epoch: int | None, hidden: int, validation_batch_size: int,
+) -> dict[str, object]:
+    return {
+        "model_config_version": BCV0_MODEL_CONFIG_VERSION,
+        "seed": seed,
+        "batch_size": batch_size,
+        "learning_rate": learning_rate,
+        "steps_per_epoch": steps_per_epoch,
+        "hidden": hidden,
+        "validation_batch_size": validation_batch_size,
+        "loss_weights": LOSS_WEIGHTS,
+    }
+
+
+def _generation_pointer(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid_generation_pointer") from exc
+    if (
+        value.get("schema") != 1
+        or not isinstance(value.get("generation"), str)
+        or not isinstance(value.get("best_generation"), str)
+    ):
+        raise ValueError("invalid_generation_pointer")
+    return value
+
+
+def _load_generation(
+    output_dir: Path,
+    generation_name: str,
+    model: BCV0Model,
+    optimizer_state: object,
+) -> tuple[BCV0Model, object, dict, dict]:
+    if Path(generation_name).name != generation_name:
+        raise ValueError("invalid_generation_name")
+    root = output_dir / "generations" / generation_name
+    manifest_path = root / "generation-manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        state = json.loads((root / "training-state.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("incomplete_checkpoint_generation") from exc
+    if (
+        manifest.get("schema") != 1
+        or manifest.get("generation") != generation_name
+        or manifest.get("state_sha256") != _sha(root / "training-state.json")
+        or manifest.get("model_sha256") != _sha(root / "model.eqx")
+        or manifest.get("optimizer_sha256") != _sha(root / "optimizer.eqx")
+    ):
+        raise ValueError("checkpoint_generation_hash_mismatch")
+    restored_model = load_checkpoint(model, root / "model.eqx")
+    restored_optimizer = eqx.tree_deserialise_leaves(
+        str(root / "optimizer.eqx"), optimizer_state
+    )
+    return restored_model, restored_optimizer, state, manifest
+
+
+def _write_generation(
+    output_dir: Path,
+    *,
+    epoch: int,
+    model: BCV0Model,
+    optimizer_state: object,
+    state: dict,
+    best_generation: str | None,
+    is_best: bool,
+    interrupt_after: str | None = None,
+) -> tuple[str, str]:
+    allowed_interrupts = {None, "model", "optimizer", "state", "pointer"}
+    if interrupt_after not in allowed_interrupts:
+        raise ValueError("invalid_checkpoint_interrupt")
+    generations = output_dir / "generations"
+    generations.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=f".generation-{epoch:04d}-", dir=generations))
+    try:
+        save_checkpoint(model, temporary / "model.eqx")
+        if interrupt_after == "model":
+            raise RuntimeError("checkpoint_interrupt_after_model")
+        eqx.tree_serialise_leaves(str(temporary / "optimizer.eqx"), optimizer_state)
+        if interrupt_after == "optimizer":
+            raise RuntimeError("checkpoint_interrupt_after_optimizer")
+        _atomic_json(temporary / "training-state.json", state)
+        if interrupt_after == "state":
+            raise RuntimeError("checkpoint_interrupt_after_state")
+        content = {
+            "schema": 1,
+            "epoch": epoch,
+            "model_sha256": _sha(temporary / "model.eqx"),
+            "optimizer_sha256": _sha(temporary / "optimizer.eqx"),
+            "state_sha256": _sha(temporary / "training-state.json"),
+        }
+        content_sha = sha256(_json_bytes(content)).hexdigest()
+        generation_name = f"generation-{epoch:04d}-{content_sha[:16]}"
+        content["generation"] = generation_name
+        _atomic_json(temporary / "generation-manifest.json", content)
+        destination = generations / generation_name
+        if destination.exists():
+            existing = json.loads(
+                (destination / "generation-manifest.json").read_text(encoding="utf-8")
+            )
+            if existing != content:
+                raise ValueError("checkpoint_generation_collision")
+            shutil.rmtree(temporary)
+        else:
+            os.replace(temporary, destination)
+        selected_best = generation_name if is_best else best_generation
+        if not isinstance(selected_best, str):
+            selected_best = generation_name
+        if is_best:
+            _atomic_json(output_dir / "best-generation.json", {
+                "schema": 1,
+                "generation": generation_name,
+            })
+        _atomic_json(output_dir / "latest-generation.json", {
+            "schema": 1,
+            "generation": generation_name,
+            "best_generation": selected_best,
+        })
+        if interrupt_after == "pointer":
+            raise RuntimeError("checkpoint_interrupt_after_pointer")
+        return generation_name, selected_best
+    except Exception:
+        # Unreferenced temporary generations are intentionally harmless. Keep
+        # them for interruption tests and post-mortem inspection.
+        raise
 
 
 def _load_frame_audit(
@@ -318,6 +491,7 @@ def run_training(
     validation_batch_size: int = 512,
     frame_audit: Path | None = None,
     resume: bool = False,
+    checkpoint_interrupt_after: str | None = None,
 ) -> dict:
     if (
         batch_size < 1
@@ -338,10 +512,19 @@ def run_training(
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = output_dir / "bcv0.eqx"
-    latest_checkpoint = output_dir / "bcv0-latest.eqx"
-    best_checkpoint = output_dir / "bcv0-best.eqx"
-    optimizer_path = output_dir / "optimizer.eqx"
-    state_path = output_dir / "training-state.json"
+    legacy_latest_checkpoint = output_dir / "bcv0-latest.eqx"
+    legacy_best_checkpoint = output_dir / "bcv0-best.eqx"
+    legacy_optimizer_path = output_dir / "optimizer.eqx"
+    legacy_state_path = output_dir / "training-state.json"
+    latest_pointer_path = output_dir / "latest-generation.json"
+    config = _training_config(
+        seed=seed,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        steps_per_epoch=steps_per_epoch,
+        hidden=hidden,
+        validation_batch_size=validation_batch_size,
+    )
     model = BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed))
     optimizer = optax.adamw(learning_rate)
     train_step = _make_train_step(optimizer)
@@ -352,20 +535,51 @@ def run_training(
     best_epoch = -1
     epochs_without_improvement = 0
     history = []
+    latest_generation = None
+    best_generation = None
+    finite = {"losses": True, "gradients": True, "parameters": True}
     if resume:
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError("missing_resume_state") from exc
+        if latest_pointer_path.is_file():
+            pointer = _generation_pointer(latest_pointer_path)
+            latest_generation = pointer["generation"]
+            best_generation = pointer["best_generation"]
+            model, optimizer_state, state, _manifest = _load_generation(
+                output_dir, latest_generation, model, optimizer_state
+            )
+            # Validate the selected best generation even though training
+            # resumes from latest.
+            _load_generation(
+                output_dir,
+                best_generation,
+                BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed)),
+                optimizer.init(BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed))),
+            )
+            if state.get("schema") != 2:
+                raise ValueError("unsupported_training_state_schema")
+            if state.get("training_config") != config:
+                raise ValueError("resume_training_config_mismatch")
+        else:
+            try:
+                state = json.loads(legacy_state_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError("missing_resume_state") from exc
+            if not (
+                legacy_optimizer_path.is_file()
+                and (legacy_latest_checkpoint.is_file() or checkpoint.is_file())
+            ):
+                raise ValueError("incomplete_legacy_resume_state")
+            resume_path = (
+                legacy_latest_checkpoint
+                if legacy_latest_checkpoint.is_file() else checkpoint
+            )
+            model = load_checkpoint(model, resume_path)
+            optimizer_state = eqx.tree_deserialise_leaves(
+                str(legacy_optimizer_path), optimizer_state
+            )
         if state.get("dataset_lock_sha256") != _sha(dataset_lock):
             raise ValueError("resume_dataset_lock_mismatch")
         if state.get("frame_audit_sha256") != frame_audit_sha:
             raise ValueError("resume_frame_audit_mismatch")
-        resume_path = latest_checkpoint if latest_checkpoint.is_file() else checkpoint
-        model = load_checkpoint(model, resume_path)
-        optimizer_state = eqx.tree_deserialise_leaves(
-            str(optimizer_path), optimizer_state
-        )
         start_epoch = int(state["next_epoch"])
         global_step = int(state["global_step"])
         best_validation_loss = float(state.get("best_validation_loss", float("inf")))
@@ -374,8 +588,12 @@ def run_training(
             state.get("epochs_without_improvement", 0)
         )
         history = list(state.get("history", []))
-
-    finite = {"losses": True, "gradients": True, "parameters": True}
+        saved_finite = state.get("finite_checks")
+        if isinstance(saved_finite, dict):
+            finite = {
+                key: bool(finite[key] and saved_finite.get(key) is True)
+                for key in finite
+            }
     for epoch in range(start_epoch, max_epochs):
         plan = sampler.plan_epoch(epoch)
         records = []
@@ -422,18 +640,16 @@ def run_training(
             finite["parameters"] &= bool(parameters_finite)
             global_step += 1
             epoch_steps += 1
-        save_checkpoint(model, latest_checkpoint)
         validation = _validation_metrics(
             labels, lock, model, validation_batch_size
         )
-        if validation["loss"] < best_validation_loss:
+        improved = validation["loss"] < best_validation_loss
+        if improved:
             best_validation_loss = validation["loss"]
             best_epoch = epoch
             epochs_without_improvement = 0
-            save_checkpoint(model, best_checkpoint)
         else:
             epochs_without_improvement += 1
-        eqx.tree_serialise_leaves(str(optimizer_path), optimizer_state)
         history.append({
             "epoch": epoch,
             "steps": epoch_steps,
@@ -446,27 +662,47 @@ def run_training(
             "validation": validation,
         })
         state = {
-            "schema": 1,
+            "schema": 2,
             "next_epoch": epoch + 1,
             "global_step": global_step,
             "dataset_lock_sha256": _sha(dataset_lock),
             "frame_audit_sha256": frame_audit_sha,
+            "training_config": config,
             "epoch_plan_sha256": plan.sample_keys_sha256,
             "best_validation_loss": best_validation_loss,
             "best_epoch": best_epoch,
             "epochs_without_improvement": epochs_without_improvement,
+            "finite_checks": finite,
             "history": history,
         }
-        state_path.write_text(
-            json.dumps(state, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        latest_generation, best_generation = _write_generation(
+            output_dir,
+            epoch=epoch,
+            model=model,
+            optimizer_state=optimizer_state,
+            state=state,
+            best_generation=best_generation,
+            is_best=improved,
+            interrupt_after=checkpoint_interrupt_after,
         )
         if epochs_without_improvement >= 3:
             break
-    if not best_checkpoint.is_file():
-        save_checkpoint(model, best_checkpoint)
-        best_epoch = max(best_epoch, start_epoch)
-    shutil.copyfile(best_checkpoint, checkpoint)
+    if best_generation is not None and latest_generation is not None:
+        best_root = output_dir / "generations" / best_generation
+        latest_root = output_dir / "generations" / latest_generation
+        _atomic_copy(best_root / "model.eqx", checkpoint)
+        selected_optimizer_path = latest_root / "optimizer.eqx"
+        latest_checkpoint_path = latest_root / "model.eqx"
+    elif legacy_best_checkpoint.is_file() or checkpoint.is_file():
+        best_path = legacy_best_checkpoint if legacy_best_checkpoint.is_file() else checkpoint
+        _atomic_copy(best_path, checkpoint)
+        selected_optimizer_path = legacy_optimizer_path
+        latest_checkpoint_path = (
+            legacy_latest_checkpoint
+            if legacy_latest_checkpoint.is_file() else checkpoint
+        )
+    else:
+        raise ValueError("missing_completed_checkpoint_generation")
     selected_model = load_checkpoint(
         BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed)), checkpoint
     )
@@ -494,7 +730,7 @@ def run_training(
             sampler.excluded_perspective_keys
         ),
         "checkpoint_sha256": _sha(checkpoint),
-        "optimizer_sha256": _sha(optimizer_path),
+        "optimizer_sha256": _sha(selected_optimizer_path),
         "code_fingerprint": _fingerprint(Path(__file__).resolve().parents[1]),
         "seed": seed,
         "batch_size": batch_size,
@@ -508,16 +744,18 @@ def run_training(
         "best_validation_loss": best_validation_loss,
         "stopped_early": epochs_without_improvement >= 3,
         "checkpoint_filename": checkpoint.name,
-        "latest_checkpoint_filename": latest_checkpoint.name,
-        "latest_checkpoint_sha256": _sha(latest_checkpoint),
+        "latest_checkpoint_filename": str(
+            latest_checkpoint_path.relative_to(output_dir)
+        ).replace("\\", "/"),
+        "latest_checkpoint_sha256": _sha(latest_checkpoint_path),
+        "latest_generation": latest_generation,
+        "best_generation": best_generation,
+        "generation_schema": 1,
         "finite_checks": finite,
         "reload_max_abs_diff": reload_max_diff,
         "history": history,
     }
-    (output_dir / "checkpoint-manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _atomic_json(output_dir / "checkpoint-manifest.json", manifest)
     return manifest
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import optax
+import pytest
 from generals import GeneralsEnv, get_observation
 
 from wrmbot.dataset import (
@@ -177,10 +178,106 @@ def test_bcv0_training_writes_manifest_and_resumes(tmp_path: Path) -> None:
     }
     assert second["reload_max_abs_diff"] <= 1e-6
     assert second["checkpoint_filename"] == "bcv0.eqx"
-    assert second["latest_checkpoint_filename"] == "bcv0-latest.eqx"
+    assert second["latest_checkpoint_filename"].startswith("generations/generation-")
+    assert second["latest_checkpoint_filename"].endswith("/model.eqx")
+    assert second["latest_generation"].startswith("generation-0001-")
+    assert second["best_generation"].startswith("generation-")
     assert second["frame_audit_sha256"] == sha256(frame_audit.read_bytes()).hexdigest()
     assert second["history"][-1]["validation"]["frames"] > 0
     assert (out / "checkpoint-manifest.json").is_file()
+    pointer = json.loads((out / "latest-generation.json").read_text(encoding="utf-8"))
+    assert pointer["generation"] == second["latest_generation"]
+    state = json.loads(
+        (out / "generations" / pointer["generation"] / "training-state.json")
+        .read_text(encoding="utf-8")
+    )
+    assert state["schema"] == 2
+    assert state["training_config"]["steps_per_epoch"] == 1
+
+
+@pytest.mark.parametrize("interrupt_after", ("model", "optimizer", "state", "pointer"))
+def test_bcv0_generation_interrupt_resume_matches_uninterrupted(
+    tmp_path: Path, interrupt_after: str
+) -> None:
+    expected_labels = tmp_path / "expected-labels"
+    actual_labels = tmp_path / "actual-labels"
+    expected_labels.mkdir()
+    actual_labels.mkdir()
+    expected_lock = _write_dataset(expected_labels)
+    actual_lock = _write_dataset(actual_labels)
+    expected_out = tmp_path / "expected-out"
+    actual_out = tmp_path / "actual-out"
+    expected = _TOOL.run_training(
+        expected_labels, expected_lock, expected_out,
+        seed=0, batch_size=4, max_epochs=3, steps_per_epoch=1, hidden=8,
+    )
+    _TOOL.run_training(
+        actual_labels, actual_lock, actual_out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    with pytest.raises(RuntimeError, match=f"checkpoint_interrupt_after_{interrupt_after}"):
+        _TOOL.run_training(
+            actual_labels, actual_lock, actual_out,
+            seed=0, batch_size=4, max_epochs=2, steps_per_epoch=1, hidden=8,
+            resume=True, checkpoint_interrupt_after=interrupt_after,
+        )
+    resumed = _TOOL.run_training(
+        actual_labels, actual_lock, actual_out,
+        seed=0, batch_size=4, max_epochs=3, steps_per_epoch=1, hidden=8,
+        resume=True,
+    )
+    assert resumed["checkpoint_sha256"] == expected["checkpoint_sha256"]
+    assert resumed["global_step"] == expected["global_step"]
+    assert resumed["best_epoch"] == expected["best_epoch"]
+    assert [item["sample_keys_sha256"] for item in resumed["history"]] == [
+        item["sample_keys_sha256"] for item in expected["history"]
+    ]
+    assert resumed["history"] == expected["history"]
+
+
+def test_bcv0_generation_resume_rejects_hash_tampering(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    result = _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    model_path = out / "generations" / result["latest_generation"] / "model.eqx"
+    model_path.write_bytes(model_path.read_bytes() + b"tamper")
+    with pytest.raises(ValueError, match="checkpoint_generation_hash_mismatch"):
+        _TOOL.run_training(
+            tmp_path, lock_path, out,
+            seed=0, batch_size=4, max_epochs=2, steps_per_epoch=1, hidden=8,
+            resume=True,
+        )
+
+
+def test_bcv0_legacy_resume_requires_complete_triplet(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "bcv0-latest.eqx").write_bytes(b"partial")
+    with pytest.raises(ValueError, match="missing_resume_state"):
+        _TOOL.run_training(
+            tmp_path, lock_path, out,
+            seed=0, batch_size=4, max_epochs=2, steps_per_epoch=1, hidden=8,
+            resume=True,
+        )
+
+
+def test_bcv0_generation_resume_rejects_training_config_change(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    with pytest.raises(ValueError, match="resume_training_config_mismatch"):
+        _TOOL.run_training(
+            tmp_path, lock_path, out,
+            seed=0, batch_size=8, max_epochs=2, steps_per_epoch=1, hidden=8,
+            resume=True,
+        )
 
 
 def test_bcv0_evaluation_is_locked_and_deterministic(tmp_path: Path) -> None:
