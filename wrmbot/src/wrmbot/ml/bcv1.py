@@ -332,7 +332,9 @@ def build_bcv1_sequence(
         if type(turn) is not int or turn != last_turn + 1:
             raise TensorizationError("sequence_turn_discontinuity")
         observable = tensorize_observation_record(record)
-        supervised = tensorize_record(record)
+        supervised = (
+            observable if index in excluded_indices else tensorize_record(record)
+        )
         batch = BCBatch(
             observable.board,
             observable.board_positions,
@@ -388,24 +390,47 @@ def _pad(value: Any, target: int) -> Any:
 
 def collate_bcv1_sequences(
     sequences: Iterable[BCV1Sequence],
+    *,
+    pad_to_multiple: int = 1,
+    batch_size: int | None = None,
 ) -> BCV1SequenceBatch:
     values = tuple(sequences)
     if not values:
         raise TensorizationError("empty_sequence_batch")
+    if type(pad_to_multiple) is not int or pad_to_multiple < 1:
+        raise TensorizationError("invalid_sequence_padding_multiple")
+    if batch_size is None:
+        batch_size = len(values)
+    if type(batch_size) is not int or batch_size < len(values):
+        raise TensorizationError("invalid_sequence_batch_size")
     maximum = max(item.length for item in values)
+    maximum = ((maximum + pad_to_multiple - 1) // pad_to_multiple) * pad_to_multiple
+
+    def padded_rows(field: str, *, parent: str | None = None) -> Any:
+        rows = [
+            _pad(
+                getattr(item.batch, field) if parent == "batch" else getattr(item, field),
+                maximum,
+            )
+            for item in values
+        ]
+        empty = jnp.zeros_like(rows[0])
+        rows.extend(empty for _ in range(batch_size - len(rows)))
+        return jnp.stack(rows)
+
     batch = BCBatch(
         *(
-            jnp.stack([_pad(getattr(item.batch, field), maximum) for item in values])
+            padded_rows(field, parent="batch")
             for field in BCBatch.__dataclass_fields__
         )
     )
     return BCV1SequenceBatch(
         batch,
-        jnp.stack([_pad(item.belief_grid, maximum) for item in values]),
-        jnp.stack([_pad(item.previous_action, maximum) for item in values]),
-        jnp.stack([_pad(item.step_mask, maximum) for item in values]),
-        jnp.stack([_pad(item.loss_mask, maximum) for item in values]),
-        jnp.stack([_pad(item.episode_start, maximum) for item in values]),
+        padded_rows("belief_grid"),
+        padded_rows("previous_action"),
+        padded_rows("step_mask"),
+        padded_rows("loss_mask"),
+        padded_rows("episode_start"),
     )
 
 

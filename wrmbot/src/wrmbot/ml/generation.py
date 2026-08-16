@@ -1,0 +1,272 @@
+"""Fail-closed transactional checkpoint generations shared by ML tools."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Any, Callable, Mapping
+
+from .sequence import canonical_json_bytes
+
+
+GENERATION_INDEX_SCHEMA = 1
+GENERATION_MANIFEST_SCHEMA = 1
+Writer = Callable[[Path], None]
+
+
+class GenerationError(ValueError):
+    """Stable failure for an incomplete, mismatched, or tampered generation."""
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedGeneration:
+    name: str
+    root: Path
+    state: dict[str, Any]
+    sequence_plan: dict[str, Any]
+    manifest: dict[str, Any]
+
+
+def _sha(path: Path) -> str:
+    try:
+        return sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise GenerationError("incomplete_generation") from exc
+
+
+def _fsync(path: Path) -> None:
+    try:
+        with path.open("r+b") as handle:
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        raise GenerationError("generation_fsync_failed") from exc
+
+
+def _atomic_bytes(path: Path, value: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}-", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(value)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _atomic_json(path: Path, value: Any) -> None:
+    _atomic_bytes(path, canonical_json_bytes(value))
+
+
+def _read_canonical_json(path: Path, reason: str) -> dict[str, Any]:
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise GenerationError(reason) from exc
+    if not isinstance(value, dict) or raw != canonical_json_bytes(value):
+        raise GenerationError(reason)
+    return value
+
+
+def initialize_run(
+    output_dir: str | Path,
+    run_manifest: Mapping[str, Any],
+    *,
+    resume: bool,
+) -> None:
+    root = Path(output_dir)
+    expected = dict(run_manifest)
+    if expected.get("schema") != 1:
+        raise GenerationError("invalid_run_manifest")
+    path = root / "run-manifest.json"
+    if resume:
+        actual = _read_canonical_json(path, "missing_run_manifest")
+        if actual != expected:
+            raise GenerationError("resume_run_manifest_mismatch")
+        return
+    if root.exists() and any(root.iterdir()):
+        raise GenerationError("nonempty_generation_output")
+    root.mkdir(parents=True, exist_ok=True)
+    _atomic_json(path, expected)
+
+
+def _read_index(root: Path) -> dict[str, Any] | None:
+    path = root / "generation-index.json"
+    if not path.is_file():
+        return None
+    value = _read_canonical_json(path, "invalid_generation_index")
+    if (
+        value.get("schema") != GENERATION_INDEX_SCHEMA
+        or not isinstance(value.get("latest_generation"), str)
+        or not isinstance(value.get("best_generation"), str)
+    ):
+        raise GenerationError("invalid_generation_index")
+    return value
+
+
+def load_generation(output_dir: str | Path, generation_name: str) -> LoadedGeneration:
+    if Path(generation_name).name != generation_name or not generation_name.startswith("generation-"):
+        raise GenerationError("invalid_generation_name")
+    root = Path(output_dir) / "generations" / generation_name
+    manifest = _read_canonical_json(
+        root / "generation-manifest.json", "incomplete_generation"
+    )
+    state = _read_canonical_json(root / "training-state.json", "incomplete_generation")
+    plan = _read_canonical_json(root / "sequence-plan.json", "incomplete_generation")
+    expected = {
+        "model_sha256": _sha(root / "model.eqx"),
+        "optimizer_sha256": _sha(root / "optimizer.eqx"),
+        "sequence_plan_sha256": _sha(root / "sequence-plan.json"),
+        "state_sha256": _sha(root / "training-state.json"),
+    }
+    if (
+        manifest.get("schema") != GENERATION_MANIFEST_SCHEMA
+        or manifest.get("generation") != generation_name
+        or any(manifest.get(key) != value for key, value in expected.items())
+    ):
+        raise GenerationError("generation_hash_mismatch")
+    if state.get("sequence_plan_sha256") != expected["sequence_plan_sha256"]:
+        raise GenerationError("generation_state_plan_mismatch")
+    return LoadedGeneration(generation_name, root, state, plan, manifest)
+
+
+def resume_generation(
+    output_dir: str | Path,
+    expected_run_manifest: Mapping[str, Any],
+) -> tuple[LoadedGeneration | None, LoadedGeneration | None]:
+    root = Path(output_dir)
+    initialize_run(root, expected_run_manifest, resume=True)
+    index = _read_index(root)
+    if index is None:
+        return None, None
+    latest = load_generation(root, index["latest_generation"])
+    best = load_generation(root, index["best_generation"])
+    run_sha = _sha(root / "run-manifest.json")
+    for loaded in (latest, best):
+        if loaded.state.get("run_manifest_sha256") != run_sha:
+            raise GenerationError("generation_run_manifest_mismatch")
+    return latest, best
+
+
+def write_generation(
+    output_dir: str | Path,
+    *,
+    epoch: int,
+    model_writer: Writer,
+    optimizer_writer: Writer,
+    state: Mapping[str, Any],
+    sequence_plan_bytes: bytes,
+    is_best: bool,
+    interrupt_after: str | None = None,
+) -> tuple[str, str]:
+    allowed = {
+        None, "model", "optimizer", "state", "plan", "manifest",
+        "directory", "index",
+    }
+    if interrupt_after not in allowed:
+        raise GenerationError("invalid_generation_interrupt")
+    if type(epoch) is not int or epoch < 0 or type(is_best) is not bool:
+        raise GenerationError("invalid_generation_request")
+    root = Path(output_dir)
+    run_manifest = root / "run-manifest.json"
+    if not run_manifest.is_file():
+        raise GenerationError("missing_run_manifest")
+    if not isinstance(sequence_plan_bytes, bytes):
+        raise GenerationError("invalid_sequence_plan_bytes")
+    try:
+        plan_value = json.loads(sequence_plan_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise GenerationError("invalid_sequence_plan") from exc
+    if (
+        not isinstance(plan_value, dict)
+        or plan_value.get("schema") != 1
+        or sequence_plan_bytes != canonical_json_bytes(plan_value)
+    ):
+        raise GenerationError("invalid_sequence_plan")
+    sequence_plan_sha = sha256(sequence_plan_bytes).hexdigest()
+    state_value = dict(state)
+    if (
+        state_value.get("epoch") != epoch
+        or state_value.get("next_epoch") != epoch + 1
+        or state_value.get("sequence_plan_sha256") != sequence_plan_sha
+        or state_value.get("run_manifest_sha256") != _sha(run_manifest)
+    ):
+        raise GenerationError("generation_state_binding_mismatch")
+    run_value = _read_canonical_json(run_manifest, "invalid_run_manifest")
+    current_latest, current_best_loaded = resume_generation(root, run_value)
+    if (
+        (current_latest is None and epoch != 0)
+        or (
+            current_latest is not None
+            and current_latest.state.get("next_epoch") != epoch
+        )
+    ):
+        raise GenerationError("generation_epoch_discontinuity")
+    current_best = (
+        current_best_loaded.name if current_best_loaded is not None else None
+    )
+    generations = root / "generations"
+    generations.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=f".generation-{epoch:04d}-", dir=generations))
+    try:
+        model_writer(temporary / "model.eqx")
+        _fsync(temporary / "model.eqx")
+        if interrupt_after == "model":
+            raise RuntimeError("generation_interrupt_after_model")
+        optimizer_writer(temporary / "optimizer.eqx")
+        _fsync(temporary / "optimizer.eqx")
+        if interrupt_after == "optimizer":
+            raise RuntimeError("generation_interrupt_after_optimizer")
+        _atomic_json(temporary / "training-state.json", state_value)
+        if interrupt_after == "state":
+            raise RuntimeError("generation_interrupt_after_state")
+        _atomic_bytes(temporary / "sequence-plan.json", sequence_plan_bytes)
+        if interrupt_after == "plan":
+            raise RuntimeError("generation_interrupt_after_plan")
+        content = {
+            "epoch": epoch,
+            "model_sha256": _sha(temporary / "model.eqx"),
+            "optimizer_sha256": _sha(temporary / "optimizer.eqx"),
+            "schema": GENERATION_MANIFEST_SCHEMA,
+            "sequence_plan_sha256": _sha(temporary / "sequence-plan.json"),
+            "state_sha256": _sha(temporary / "training-state.json"),
+        }
+        digest = sha256(canonical_json_bytes(content)).hexdigest()
+        name = f"generation-{epoch:04d}-{digest[:16]}"
+        content["generation"] = name
+        _atomic_json(temporary / "generation-manifest.json", content)
+        if interrupt_after == "manifest":
+            raise RuntimeError("generation_interrupt_after_manifest")
+        destination = generations / name
+        if destination.exists():
+            existing = load_generation(root, name)
+            if existing.manifest != content:
+                raise GenerationError("generation_collision")
+            shutil.rmtree(temporary)
+        else:
+            os.replace(temporary, destination)
+        if interrupt_after == "directory":
+            raise RuntimeError("generation_interrupt_after_directory")
+        best = name if is_best or current_best is None else current_best
+        index = {
+            "best_generation": best,
+            "latest_generation": name,
+            "schema": GENERATION_INDEX_SCHEMA,
+        }
+        _atomic_json(root / "generation-index.json", index)
+        if interrupt_after == "index":
+            raise RuntimeError("generation_interrupt_after_index")
+        return name, best
+    except Exception:
+        raise
