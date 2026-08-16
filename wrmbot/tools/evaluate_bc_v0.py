@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
+import random
 import sys
 from typing import Any
 
@@ -187,6 +188,7 @@ class _Metrics:
         self.frequency_candidate_hits = 0
         self.frequency_sentinel_hits = 0
         self.frequency_action_hits = 0
+        self.clusters: dict[str, Counter[str]] = defaultdict(Counter)
 
     def add(
         self,
@@ -239,10 +241,37 @@ class _Metrics:
         self.frequency_sentinel_hits += int(
             (candidates[frequency].get("type") == "free_action") == free_target
         )
+        cluster = self.clusters[assignment.replay_id]
+        cluster["frames"] += 1
+        cluster["candidate_model"] += int(positive)
+        cluster["candidate_fixed"] += int(bool(batch.positive_mask[index, fixed]))
+        cluster["candidate_frequency"] += int(
+            bool(batch.positive_mask[index, frequency])
+        )
+        cluster["sentinel_model"] += int(
+            (selected_type == "free_action") == free_target
+        )
+        cluster["sentinel_fixed"] += int(
+            (candidates[fixed].get("type") == "free_action") == free_target
+        )
+        cluster["sentinel_frequency"] += int(
+            (candidates[frequency].get("type") == "free_action") == free_target
+        )
+        cluster["value_model_squared_error"] += float(
+            (value_values[index] - batch.value_target[index]) ** 2
+        )
+        cluster["value_constant_squared_error"] += float(
+            (self.value_constant - batch.value_target[index]) ** 2
+        )
         if free_target:
-            self.frequency_action_hits += int(
+            frequency_action_hit = int(
                 _frequency_action(record, stats) == _action_key(record)
             )
+            model_action_hit = int(action_pred == action_target)
+            self.frequency_action_hits += frequency_action_hit
+            cluster["free_frames"] += 1
+            cluster["free_action_model"] += model_action_hit
+            cluster["free_action_frequency"] += frequency_action_hit
 
     def finish(self) -> dict[str, Any]:
         if not self.frames:
@@ -279,6 +308,108 @@ class _Metrics:
         }
 
 
+def _metric_delta(
+    totals: Counter[str], numerator: str, baseline: str, denominator: str
+) -> float | None:
+    count = totals[denominator]
+    if count <= 0:
+        return None
+    return (totals[numerator] - totals[baseline]) / count
+
+
+def _value_relative_improvement(totals: Counter[str]) -> float | None:
+    baseline = totals["value_constant_squared_error"]
+    if baseline <= 0:
+        return None
+    return (baseline - totals["value_model_squared_error"]) / baseline
+
+
+def _percentile(sorted_values: list[float], fraction: float) -> float:
+    if not sorted_values:
+        raise ValueError("empty_bootstrap_values")
+    position = (len(sorted_values) - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    weight = position - lower
+    return sorted_values[lower] * (1.0 - weight) + sorted_values[upper] * weight
+
+
+def _paired_cluster_bootstrap(
+    clusters: dict[str, Counter[str]], *, samples: int, seed: int
+) -> dict[str, Any]:
+    if type(samples) is not int or samples < 1:
+        raise ValueError("invalid_bootstrap_samples")
+    if type(seed) is not int or seed < 0:
+        raise ValueError("invalid_bootstrap_seed")
+    ordered = [clusters[key] for key in sorted(clusters)]
+    metrics = {
+        "candidate_top1_vs_role_frequency": (
+            lambda value: _metric_delta(
+                value, "candidate_model", "candidate_frequency", "frames"
+            )
+        ),
+        "candidate_top1_vs_fixed_rule": (
+            lambda value: _metric_delta(
+                value, "candidate_model", "candidate_fixed", "frames"
+            )
+        ),
+        "free_action_sentinel_vs_role_frequency": (
+            lambda value: _metric_delta(
+                value, "sentinel_model", "sentinel_frequency", "frames"
+            )
+        ),
+        "free_action_sentinel_vs_fixed_rule": (
+            lambda value: _metric_delta(
+                value, "sentinel_model", "sentinel_fixed", "frames"
+            )
+        ),
+        "free_action_accuracy_vs_role_frequency": (
+            lambda value: _metric_delta(
+                value, "free_action_model", "free_action_frequency", "free_frames"
+            )
+        ),
+        "value_mse_relative_improvement": _value_relative_improvement,
+    }
+    totals: Counter[str] = Counter()
+    for cluster in ordered:
+        totals.update(cluster)
+    result: dict[str, Any] = {
+        "seed": seed,
+        "samples": samples,
+        "cluster_unit": "replay_id",
+        "clusters": len(ordered),
+        "metrics": {},
+    }
+    if not ordered:
+        for name in metrics:
+            result["metrics"][name] = {
+                "point_estimate": None,
+                "confidence_interval_95": None,
+            }
+        return result
+    rng = random.Random(seed)
+    draws: dict[str, list[float]] = {name: [] for name in metrics}
+    for _ in range(samples):
+        sampled: Counter[str] = Counter()
+        for _cluster in ordered:
+            sampled.update(ordered[rng.randrange(len(ordered))])
+        for name, calculate in metrics.items():
+            value = calculate(sampled)
+            if value is not None:
+                draws[name].append(value)
+    for name, calculate in metrics.items():
+        point = calculate(totals)
+        values = sorted(draws[name])
+        result["metrics"][name] = {
+            "point_estimate": point,
+            "confidence_interval_95": (
+                [_percentile(values, 0.025), _percentile(values, 0.975)]
+                if point is not None and values else None
+            ),
+        }
+    return result
+
+
 def _round(value: Any) -> Any:
     if isinstance(value, float):
         return round(value, 12)
@@ -295,9 +426,15 @@ def run_evaluation(
     checkpoint_dir: Path,
     *,
     batch_size: int = 512,
+    bootstrap_samples: int = 10_000,
+    bootstrap_seed: int = 0,
 ) -> dict[str, Any]:
     if type(batch_size) is not int or batch_size < 1:
         raise ValueError("invalid_batch_size")
+    if type(bootstrap_samples) is not int or bootstrap_samples < 1:
+        raise ValueError("invalid_bootstrap_samples")
+    if type(bootstrap_seed) is not int or bootstrap_seed < 0:
+        raise ValueError("invalid_bootstrap_seed")
     lock = load_dataset_lock(dataset_lock)
     checkpoint_manifest_path = checkpoint_dir / "checkpoint-manifest.json"
     try:
@@ -326,12 +463,17 @@ def run_evaluation(
     baseline_stats, value_mean = _training_baselines(labels, lock)
     root = Path(__file__).resolve().parents[1]
     result: dict[str, Any] = {
-        "schema": 1,
+        "schema": 2,
         "model": "BC-v0",
         "checkpoint_sha256": checkpoint_sha,
         "dataset_lock_sha256": lock_sha,
         "evaluator_fingerprint": _fingerprint(root),
         "batch_size": batch_size,
+        "bootstrap": {
+            "samples": bootstrap_samples,
+            "seed": bootstrap_seed,
+            "cluster_unit": "replay_id",
+        },
         "value_constant": value_mean,
         "slices": {},
     }
@@ -483,7 +625,7 @@ def run_evaluation(
                             separators=(",", ":"),
                         ).encode("utf-8") + b"\n"
                     )
-        result["slices"][evaluation_slice] = {
+        slice_result = {
             "sample_keys_sha256": sample_digest.hexdigest(),
             "evaluated_sample_keys_sha256": evaluated_digest.hexdigest(),
             "source_frames": source_frames,
@@ -496,6 +638,13 @@ def run_evaluation(
                 for role, metrics in sorted(by_role.items())
             },
         }
+        if evaluation_slice == "replay_test":
+            slice_result["paired_cluster_bootstrap"] = _paired_cluster_bootstrap(
+                total.clusters,
+                samples=bootstrap_samples,
+                seed=bootstrap_seed,
+            )
+        result["slices"][evaluation_slice] = slice_result
     return _round(result)
 
 
@@ -506,6 +655,7 @@ def main() -> int:
     parser.add_argument("checkpoint_dir", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--batch-size", type=int, default=512)
+    parser.add_argument("--bootstrap-samples", type=int, default=10_000)
     args = parser.parse_args()
     try:
         result = run_evaluation(
@@ -513,6 +663,8 @@ def main() -> int:
             args.dataset_lock,
             args.checkpoint_dir,
             batch_size=args.batch_size,
+            bootstrap_samples=args.bootstrap_samples,
+            bootstrap_seed=0,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(

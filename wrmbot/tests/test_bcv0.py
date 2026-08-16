@@ -33,6 +33,12 @@ assert _EVAL_SPEC is not None and _EVAL_SPEC.loader is not None
 _EVAL_TOOL = module_from_spec(_EVAL_SPEC)
 _EVAL_SPEC.loader.exec_module(_EVAL_TOOL)
 
+_PROMOTE_PATH = Path(__file__).parents[1] / "tools" / "promote_bc_v0.py"
+_PROMOTE_SPEC = spec_from_file_location("promote_bc_v0", _PROMOTE_PATH)
+assert _PROMOTE_SPEC is not None and _PROMOTE_SPEC.loader is not None
+_PROMOTE_TOOL = module_from_spec(_PROMOTE_SPEC)
+_PROMOTE_SPEC.loader.exec_module(_PROMOTE_TOOL)
+
 
 FEATURES = (
     "source_armies", "movable_armies", "capture_margin", "fog_type",
@@ -182,6 +188,12 @@ def test_bcv0_training_writes_manifest_and_resumes(tmp_path: Path) -> None:
     assert second["latest_checkpoint_filename"].endswith("/model.eqx")
     assert second["latest_generation"].startswith("generation-0001-")
     assert second["best_generation"].startswith("generation-")
+    best_optimizer = out / "generations" / second["best_generation"] / "optimizer.eqx"
+    latest_optimizer = out / "generations" / second["latest_generation"] / "optimizer.eqx"
+    assert second["optimizer_sha256"] == sha256(best_optimizer.read_bytes()).hexdigest()
+    assert second["latest_optimizer_sha256"] == sha256(
+        latest_optimizer.read_bytes()
+    ).hexdigest()
     assert second["frame_audit_sha256"] == sha256(frame_audit.read_bytes()).hexdigest()
     assert second["history"][-1]["validation"]["frames"] > 0
     assert (out / "checkpoint-manifest.json").is_file()
@@ -294,12 +306,109 @@ def test_bcv0_evaluation_is_locked_and_deterministic(tmp_path: Path) -> None:
         tmp_path, lock_path, out, batch_size=4,
     )
     assert first == second
+    assert first["schema"] == 2
     assert first["dataset_lock_sha256"]
+    assert first["bootstrap"] == {
+        "cluster_unit": "replay_id", "samples": 10_000, "seed": 0,
+    }
     assert set(first["slices"]) == {
         "replay_test", "player_holdout", "version_holdout_v19",
     }
     assert first["slices"]["version_holdout_v19"]["frames"] == 0
     assert first["slices"]["replay_test"]["frames"] > 0
+    comparison = first["slices"]["replay_test"]["paired_cluster_bootstrap"]
+    assert comparison["clusters"] > 0
+    assert comparison["samples"] == 10_000
+    assert set(comparison["metrics"]) == {
+        "candidate_top1_vs_fixed_rule",
+        "candidate_top1_vs_role_frequency",
+        "free_action_accuracy_vs_role_frequency",
+        "free_action_sentinel_vs_fixed_rule",
+        "free_action_sentinel_vs_role_frequency",
+        "value_mse_relative_improvement",
+    }
+
+
+def test_bcv0_promotion_is_read_only_and_fail_closed(tmp_path: Path) -> None:
+    lock_path = _write_dataset(tmp_path)
+    out = tmp_path / "out"
+    _TOOL.run_training(
+        tmp_path, lock_path, out,
+        seed=0, batch_size=4, max_epochs=1, steps_per_epoch=1, hidden=8,
+    )
+    evaluation = _EVAL_TOOL.run_evaluation(
+        tmp_path, lock_path, out, batch_size=4,
+    )
+    evaluation_path = tmp_path / "evaluation.json"
+    evaluation_path.write_text(
+        json.dumps(evaluation, sort_keys=True), encoding="utf-8"
+    )
+    before = {
+        path.relative_to(out).as_posix(): sha256(path.read_bytes()).hexdigest()
+        for path in out.rglob("*") if path.is_file()
+    }
+    first = _PROMOTE_TOOL.run_promotion(evaluation_path, out)
+    second = _PROMOTE_TOOL.run_promotion(evaluation_path, out)
+    after = {
+        path.relative_to(out).as_posix(): sha256(path.read_bytes()).hexdigest()
+        for path in out.rglob("*") if path.is_file()
+    }
+    assert first == second
+    assert first["promoted"] is False
+    assert first["decision"] == "rejected"
+    assert first["reasons"]
+    assert before == after
+
+
+def test_bcv0_promotion_thresholds() -> None:
+    metrics = {
+        "candidate_top1_vs_role_frequency": {
+            "point_estimate": 0.1, "confidence_interval_95": [0.01, 0.2],
+        },
+        "free_action_accuracy_vs_role_frequency": {
+            "point_estimate": 0.08, "confidence_interval_95": [0.01, 0.15],
+        },
+        "value_mse_relative_improvement": {
+            "point_estimate": 0.03, "confidence_interval_95": [0.005, 0.06],
+        },
+    }
+    evaluation = {
+        "schema": 2,
+        "checkpoint_sha256": "a" * 64,
+        "dataset_lock_sha256": "b" * 64,
+        "evaluator_fingerprint": "c" * 64,
+        "bootstrap": {
+            "samples": 10_000, "seed": 0, "cluster_unit": "replay_id",
+        },
+        "slices": {"replay_test": {
+            "evaluated_sample_keys_sha256": "d" * 64,
+            "paired_cluster_bootstrap": {"metrics": metrics},
+        }},
+    }
+    manifest = {
+        "checkpoint_sha256": "a" * 64,
+        "dataset_lock_sha256": "b" * 64,
+        "finite_checks": {
+            "losses": True, "gradients": True, "parameters": True,
+        },
+        "reload_max_abs_diff": 0.0,
+    }
+    passed = _PROMOTE_TOOL.promotion_decision(evaluation, manifest)
+    assert passed["promoted"] is True
+    assert passed["reasons"] == []
+
+    metrics["candidate_top1_vs_role_frequency"]["confidence_interval_95"] = [0.0, 0.2]
+    metrics["free_action_accuracy_vs_role_frequency"]["confidence_interval_95"] = [-0.01, 0.15]
+    metrics["value_mse_relative_improvement"] = {
+        "point_estimate": 0.019, "confidence_interval_95": [-0.005, 0.06],
+    }
+    rejected = _PROMOTE_TOOL.promotion_decision(evaluation, manifest)
+    assert rejected["reasons"] == [
+        "candidate_top1_ci_not_positive",
+        "free_action_accuracy_ci_not_positive",
+        "value_mse_improvement_below_2_percent",
+        "value_mse_improvement_ci_not_positive",
+    ]
 
 
 def test_bcv0_policy_obeys_observable_mask(tmp_path: Path) -> None:

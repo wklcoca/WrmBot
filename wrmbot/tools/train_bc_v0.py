@@ -691,12 +691,14 @@ def run_training(
         best_root = output_dir / "generations" / best_generation
         latest_root = output_dir / "generations" / latest_generation
         _atomic_copy(best_root / "model.eqx", checkpoint)
-        selected_optimizer_path = latest_root / "optimizer.eqx"
+        selected_optimizer_path = best_root / "optimizer.eqx"
+        latest_optimizer_path = latest_root / "optimizer.eqx"
         latest_checkpoint_path = latest_root / "model.eqx"
     elif legacy_best_checkpoint.is_file() or checkpoint.is_file():
         best_path = legacy_best_checkpoint if legacy_best_checkpoint.is_file() else checkpoint
         _atomic_copy(best_path, checkpoint)
         selected_optimizer_path = legacy_optimizer_path
+        latest_optimizer_path = legacy_optimizer_path
         latest_checkpoint_path = (
             legacy_latest_checkpoint
             if legacy_latest_checkpoint.is_file() else checkpoint
@@ -731,6 +733,7 @@ def run_training(
         ),
         "checkpoint_sha256": _sha(checkpoint),
         "optimizer_sha256": _sha(selected_optimizer_path),
+        "latest_optimizer_sha256": _sha(latest_optimizer_path),
         "code_fingerprint": _fingerprint(Path(__file__).resolve().parents[1]),
         "seed": seed,
         "batch_size": batch_size,
