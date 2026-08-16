@@ -9,9 +9,17 @@ from pathlib import Path
 from wrmbot.ml import BCPolicy
 from wrmbot.simulator import (
     ExpanderPolicy,
+    FixedRulePolicy,
     HunterPolicy,
     SimulatorConfig,
     run_paired_tournament,
+)
+
+
+OPPONENTS = (
+    ("FixedRule", FixedRulePolicy),
+    ("Hunter", HunterPolicy),
+    ("Expander", ExpanderPolicy),
 )
 
 
@@ -61,10 +69,7 @@ def main() -> int:
         pool_size=1,
     )
     result = {}
-    for name, factory in (
-        ("Hunter", HunterPolicy),
-        ("Expander", ExpanderPolicy),
-    ):
+    for name, factory in OPPONENTS:
         paired = run_paired_tournament(
             seeds,
             lambda policy=policy: policy,

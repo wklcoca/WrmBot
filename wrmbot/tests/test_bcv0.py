@@ -39,6 +39,12 @@ assert _PROMOTE_SPEC is not None and _PROMOTE_SPEC.loader is not None
 _PROMOTE_TOOL = module_from_spec(_PROMOTE_SPEC)
 _PROMOTE_SPEC.loader.exec_module(_PROMOTE_TOOL)
 
+_PAIR_PATH = Path(__file__).parents[1] / "tools" / "run_bc_pair_smoke.py"
+_PAIR_SPEC = spec_from_file_location("run_bc_pair_smoke", _PAIR_PATH)
+assert _PAIR_SPEC is not None and _PAIR_SPEC.loader is not None
+_PAIR_TOOL = module_from_spec(_PAIR_SPEC)
+_PAIR_SPEC.loader.exec_module(_PAIR_TOOL)
+
 
 FEATURES = (
     "source_armies", "movable_armies", "capture_margin", "fog_type",
@@ -421,6 +427,14 @@ def test_bcv0_policy_obeys_observable_mask(tmp_path: Path) -> None:
     assert decision.action in decision.rule_decision.state.observable_actions
     assert decision.rule_decision.result.action == decision.action
     assert decision.decision_ms >= 0
+
+
+def test_bc_pair_protocol_includes_all_frozen_opponents() -> None:
+    assert tuple(name for name, _factory in _PAIR_TOOL.OPPONENTS) == (
+        "FixedRule",
+        "Hunter",
+        "Expander",
+    )
 
 
 def test_bcv0_evaluation_reports_excluded_invalid_frames(tmp_path: Path) -> None:
