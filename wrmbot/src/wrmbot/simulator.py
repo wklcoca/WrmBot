@@ -104,6 +104,17 @@ class SimulatorPolicy(Protocol):
         ...
 
 
+@runtime_checkable
+class EpisodeAwarePolicy(Protocol):
+    """Optional lifecycle for policies that retain per-game state."""
+
+    def begin_episode(self, episode_id: str, player_id: int) -> None:
+        ...
+
+    def end_episode(self, episode_id: str) -> None:
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class FixedRulePolicy:
     policy_id: str = "fixed-rule-v1"
@@ -341,6 +352,9 @@ def run_policy_game(
     game_id = game_id or (
         f"policy-{seed:03d}-{policy_ids[0]}-vs-{policy_ids[1]}"
     )
+    for player_id, policy in enumerate(policies):
+        if isinstance(policy, EpisodeAwarePolicy):
+            policy.begin_episode(game_id, player_id)
     trajectory = sha256()
     plan_counts: Counter[tuple[str, str]] = Counter()
     decision_ms: tuple[list[float], list[float]] = ([], [])
@@ -424,6 +438,10 @@ def run_policy_game(
         termination_reason = "truncated"
     else:
         termination_reason = "simulator_error"
+
+    for policy in policies:
+        if isinstance(policy, EpisodeAwarePolicy):
+            policy.end_episode(game_id)
 
     return PolicyGameResult(
         game_id,

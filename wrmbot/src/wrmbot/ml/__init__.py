@@ -30,9 +30,40 @@ from .bcv0 import (
     bcv0_train_step,
 )
 from .policy import BCPolicy
+from .bcv1 import (
+    BCV1_MODEL_CONFIG_VERSION,
+    BELIEF_CHANNELS,
+    PREVIOUS_ACTION_FEATURES,
+    TBPTT_STEPS,
+    BCV1Model,
+    BCV1Sequence,
+    BCV1SequenceBatch,
+    BCV1StepResult,
+    bcv1_forward,
+    bcv1_forward_chunked,
+    bcv1_loss,
+    bcv1_parameter_sha256,
+    bcv1_train_step,
+    build_bcv1_sequence,
+    collate_bcv1_sequences,
+    encode_previous_action,
+    initial_belief_grid,
+    load_bcv1_checkpoint,
+    save_bcv1_checkpoint,
+    tensorize_observation_record,
+    update_belief_grid,
+)
+from .policy_v1 import BCV1Policy
 
 __all__ = [
     "BCBatch", "BCLoss", "CandidateBCModel", "TensorizationError",
     "BCV0_MODEL_CONFIG_VERSION", "LOSS_WEIGHTS", "BCV0Model", "BCV0StepResult", "EpochPlan", "SampleKey", "TrainingSampler", "bcv0_loss", "bcv0_train_step", "collate_examples", "load_checkpoint", "save_checkpoint", "select_plan", "strict_train_step", "strict_train_loop", "train_step",
     "tensorize_record", "tensorize_rule_input", "rule_input_record", "BCPolicy",
+    "BCV1_MODEL_CONFIG_VERSION", "BELIEF_CHANNELS", "PREVIOUS_ACTION_FEATURES",
+    "TBPTT_STEPS", "BCV1Model", "BCV1Sequence", "BCV1SequenceBatch",
+    "BCV1StepResult", "bcv1_forward", "bcv1_forward_chunked", "bcv1_loss",
+    "bcv1_parameter_sha256", "bcv1_train_step", "build_bcv1_sequence",
+    "collate_bcv1_sequences", "encode_previous_action", "initial_belief_grid",
+    "load_bcv1_checkpoint", "save_bcv1_checkpoint",
+    "tensorize_observation_record", "update_belief_grid", "BCV1Policy",
 ]
