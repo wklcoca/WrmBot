@@ -68,7 +68,9 @@ from .generation import (
     write_generation,
 )
 from .sequence import (
+    BCV1_SEQUENCE_SAMPLING_V2,
     ExcludedSequencePerspective,
+    SequenceSamplingProtocol,
     SequencePerspective,
     SequencePlan,
     SequenceSample,
@@ -93,6 +95,7 @@ __all__ = [
     "load_plan_generation", "resume_generation", "resume_plan_generation",
     "stage_plan_generation", "write_generation",
     "ExcludedSequencePerspective", "SequencePerspective", "SequencePlan",
-    "SequenceSample", "SequenceTrainingSampler", "SequenceValidationReader",
+    "SequenceSample", "SequenceSamplingProtocol", "BCV1_SEQUENCE_SAMPLING_V2",
+    "SequenceTrainingSampler", "SequenceValidationReader",
     "canonical_json_bytes",
 ]

@@ -97,7 +97,7 @@ def _read_plan_bytes(value: bytes, mode: str) -> dict[str, Any]:
         raise GenerationError("invalid_sequence_plan") from exc
     if (
         not isinstance(plan, dict)
-        or plan.get("schema") != 1
+        or plan.get("schema") not in (1, 2)
         or plan.get("mode") != mode
         or value != canonical_json_bytes(plan)
     ):
@@ -108,6 +108,8 @@ def _read_plan_bytes(value: bytes, mode: str) -> dict[str, Any]:
 def _plan_binding(
     train_plan: Mapping[str, Any], validation_plan: Mapping[str, Any]
 ) -> dict[str, Any]:
+    if train_plan.get("schema") != validation_plan.get("schema"):
+        raise GenerationError("sequence_plan_binding_mismatch")
     keys = (
         "assignments_sha256",
         "batch_size",
@@ -120,6 +122,15 @@ def _plan_binding(
     binding = {key: train_plan.get(key) for key in keys}
     if any(validation_plan.get(key) != value for key, value in binding.items()):
         raise GenerationError("sequence_plan_binding_mismatch")
+    if train_plan.get("schema") == 2:
+        for key in (
+            "sampling_protocol",
+            "sampling_protocol_sha256",
+            "samples_per_epoch",
+        ):
+            binding[key] = train_plan.get(key)
+        if any(validation_plan.get(key) != value for key, value in binding.items()):
+            raise GenerationError("sequence_plan_binding_mismatch")
     if (
         any(value is None for value in binding.values())
         or not isinstance(train_plan.get("sample_keys_sha256"), str)
@@ -127,6 +138,23 @@ def _plan_binding(
     ):
         raise GenerationError("invalid_sequence_plan")
     return binding
+
+
+def _validate_plan_run_binding(
+    run_manifest: Mapping[str, Any], binding: Mapping[str, Any]
+) -> None:
+    protocol_keys = (
+        "sampling_protocol",
+        "sampling_protocol_sha256",
+        "samples_per_epoch",
+    )
+    run_has_protocol = any(key in run_manifest for key in protocol_keys)
+    plan_has_protocol = "sampling_protocol" in binding
+    if run_has_protocol != plan_has_protocol or (
+        run_has_protocol
+        and any(run_manifest.get(key) != binding.get(key) for key in protocol_keys)
+    ):
+        raise GenerationError("sequence_plan_run_protocol_mismatch")
 
 
 def initialize_run(
@@ -244,6 +272,10 @@ def load_plan_generation(
     train_plan = _read_plan_bytes(train_bytes, "train")
     validation_plan = _read_plan_bytes(validation_bytes, "validation")
     binding = _plan_binding(train_plan, validation_plan)
+    run_manifest = _read_canonical_json(
+        output / "run-manifest.json", "missing_run_manifest"
+    )
+    _validate_plan_run_binding(run_manifest, binding)
     expected = {
         **binding,
         "kind": "sequence-plan",
@@ -285,7 +317,8 @@ def stage_plan_generation(
     binding = _plan_binding(train_plan, validation_plan)
     root = Path(output_dir)
     run_manifest = root / "run-manifest.json"
-    _read_canonical_json(run_manifest, "missing_run_manifest")
+    run_value = _read_canonical_json(run_manifest, "missing_run_manifest")
+    _validate_plan_run_binding(run_value, binding)
     if _read_plan_index(root) is not None:
         raise GenerationError("plan_generation_already_committed")
 

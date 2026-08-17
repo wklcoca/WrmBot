@@ -22,9 +22,11 @@ from wrmbot.dataset import (
     verify_dataset_lock,
 )
 from wrmbot.ml import (
+    BCV1_SEQUENCE_SAMPLING_V2,
     BCV1Model,
     GenerationError,
     SequenceTrainingSampler,
+    SequenceSamplingProtocol,
     SequenceValidationReader,
     bcv1_forward,
     bcv1_forward_chunked,
@@ -38,6 +40,7 @@ from wrmbot.ml import (
     stage_plan_generation,
     write_generation,
 )
+from wrmbot.ml.sequence import _allocate_weighted, _require_source_capacity
 
 
 FEATURES = (
@@ -806,4 +809,180 @@ def test_28_plan_generation_rejects_cross_plan_binding_mismatch(
             root,
             train_plan_bytes=train,
             validation_plan_bytes=canonical_json_bytes(value),
+        )
+
+
+def test_29_sampling_v2_frozen_total_is_tbptt_aligned_and_has_expected_quota() -> None:
+    protocol = BCV1_SEQUENCE_SAMPLING_V2
+    assert protocol.protocol_id == "bcv1-sequence-sampling-v2"
+    assert protocol.samples_per_epoch == 85_440
+    assert protocol.samples_per_epoch % 32 == 0
+    assert _allocate_weighted(
+        protocol.samples_per_epoch,
+        {
+            "anti_aj_human": 0.15,
+            "averagejoe": 0.5,
+            "championship": 0.3,
+            "im_srry": 0.05,
+        },
+    ) == {
+        "anti_aj_human": 12_816,
+        "averagejoe": 42_720,
+        "championship": 25_632,
+        "im_srry": 4_272,
+    }
+
+
+def test_30_sampling_v2_capacity_boundary_accepts_exact_and_rejects_one_less() -> None:
+    quotas = {"anti_aj_human": 5, "im_srry": 4}
+    _require_source_capacity(
+        {"anti_aj_human": 5, "im_srry": 4}, quotas
+    )
+    with pytest.raises(
+        DatasetLockError, match="sequence_source_quota_exceeds_unique_capacity"
+    ):
+        _require_source_capacity(
+            {"anti_aj_human": 5, "im_srry": 3}, quotas
+        )
+
+
+def test_31_sampling_v2_rejects_non_tbptt_aligned_total() -> None:
+    with pytest.raises(ValueError, match="sequence_samples_not_tbptt_aligned"):
+        SequenceSamplingProtocol(
+            protocol_id="fixture-v2-misaligned",
+            samples_per_epoch=33,
+        )
+
+
+def test_32_sampling_v2_plan_is_without_replacement_and_epoch_deterministic(
+    locked_fixture,
+) -> None:
+    root, lock_path, audit_path = locked_fixture
+    protocol = SequenceSamplingProtocol(
+        protocol_id="fixture-sequence-sampling-v2",
+        samples_per_epoch=32,
+    )
+    left = _training_sampler(
+        root,
+        lock_path,
+        audit_path,
+        seed=0,
+        batch_size=2,
+        sampling_protocol=protocol,
+    )
+    right = _training_sampler(
+        root,
+        lock_path,
+        audit_path,
+        seed=0,
+        batch_size=2,
+        sampling_protocol=protocol,
+    )
+    epoch_zero = left.plan_epoch(0)
+    repeated = right.plan_epoch(0)
+    epoch_one = left.plan_epoch(1)
+    assert epoch_zero.to_bytes() == repeated.to_bytes()
+    assert epoch_zero.to_bytes() != epoch_one.to_bytes()
+    assert epoch_zero.source_counts == epoch_one.source_counts
+    assert epoch_zero.supervised_frames == 32
+    assert epoch_zero.plan_schema == 2
+    assert epoch_zero.sampling_protocol == protocol.protocol_id
+    assert epoch_zero.sampling_protocol_sha256 == protocol.fingerprint
+    supervised = set()
+    for sample in epoch_zero.samples:
+        perspective = left.inventory.by_key[sample.perspective_key]
+        turns = [
+            turn
+            for turn in perspective.valid_loss_indices
+            if sample.target_start_turn <= turn < sample.target_stop_turn
+        ]
+        for turn in turns:
+            key = (sample.perspective_key, turn)
+            assert key not in supervised
+            supervised.add(key)
+    assert len(supervised) == 32
+
+
+def test_33_sampling_v2_reader_rejects_legacy_and_protocol_drift(
+    locked_fixture,
+) -> None:
+    root, lock_path, audit_path = locked_fixture
+    legacy = _training_sampler(root, lock_path, audit_path).plan_epoch(0)
+    protocol = SequenceSamplingProtocol(
+        protocol_id="fixture-sequence-sampling-v2",
+        samples_per_epoch=32,
+    )
+    changed = SequenceSamplingProtocol(
+        protocol_id="fixture-sequence-sampling-v2-drift",
+        samples_per_epoch=32,
+    )
+    v2 = _training_sampler(
+        root,
+        lock_path,
+        audit_path,
+        sampling_protocol=protocol,
+    )
+    drifted = _training_sampler(
+        root,
+        lock_path,
+        audit_path,
+        sampling_protocol=changed,
+    )
+    v2_plan = v2.plan_epoch(0)
+    with pytest.raises(DatasetLockError, match="sequence_plan_binding_mismatch"):
+        next(v2.iter_batches(legacy))
+    with pytest.raises(DatasetLockError, match="sequence_plan_binding_mismatch"):
+        next(drifted.iter_batches(v2_plan))
+
+
+def test_34_sampling_v2_generation_binds_protocol_and_rejects_legacy(
+    locked_fixture, tmp_path
+) -> None:
+    labels, lock_path, audit_path = locked_fixture
+    protocol = SequenceSamplingProtocol(
+        protocol_id="fixture-sequence-sampling-v2",
+        samples_per_epoch=32,
+    )
+    train = _training_sampler(
+        labels,
+        lock_path,
+        audit_path,
+        batch_size=2,
+        sampling_protocol=protocol,
+    ).plan_epoch(0)
+    validation = _validation_reader(
+        labels,
+        lock_path,
+        audit_path,
+        batch_size=2,
+        sampling_protocol=protocol,
+    ).build_plan()
+    run_manifest = {
+        **_run_manifest(),
+        "artifact": "sequence-plan",
+        "sampling_protocol": protocol.protocol_id,
+        "sampling_protocol_sha256": protocol.fingerprint,
+        "samples_per_epoch": protocol.samples_per_epoch,
+    }
+    output = tmp_path / "v2-generation"
+    initialize_run(output, run_manifest, resume=False)
+    generation = stage_plan_generation(
+        output,
+        train_plan_bytes=train.to_bytes(),
+        validation_plan_bytes=validation.to_bytes(),
+    )
+    loaded = commit_plan_generation(output, generation)
+    assert loaded.train_plan["schema"] == 2
+    assert loaded.manifest["sampling_protocol"] == protocol.protocol_id
+
+    legacy_train, legacy_validation = _plan_pair(locked_fixture)
+    legacy_output = tmp_path / "legacy-under-v2"
+    initialize_run(legacy_output, run_manifest, resume=False)
+    with pytest.raises(
+        GenerationError, match="sequence_plan_run_protocol_mismatch"
+    ):
+        stage_plan_generation(
+            legacy_output,
+            train_plan_bytes=legacy_train,
+            validation_plan_bytes=legacy_validation,
         )

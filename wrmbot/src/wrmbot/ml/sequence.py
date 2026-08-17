@@ -32,7 +32,9 @@ from .bcv1 import (
 
 
 SEQUENCE_PLAN_SCHEMA = 1
+SEQUENCE_PLAN_SCHEMA_V2 = 2
 SEQUENCE_SAMPLE_SCHEMA = "bcv1-sequence-sample-v1"
+SEQUENCE_SAMPLE_SCHEMA_V2 = "bcv1-sequence-sample-v2"
 SEQUENCE_RNG_SCHEMA = "sha256-counter-v1"
 HISTORY_ONLY_REASONS = frozenset({"teacher_action_outside_mask"})
 WHOLE_PERSPECTIVE_REASONS = frozenset({"unsupported_board_size"})
@@ -50,11 +52,65 @@ def canonical_json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+@dataclass(frozen=True, slots=True)
+class SequenceSamplingProtocol:
+    protocol_id: str
+    samples_per_epoch: int
+    plan_schema: int = SEQUENCE_PLAN_SCHEMA_V2
+    sample_schema: str = SEQUENCE_SAMPLE_SCHEMA_V2
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.protocol_id, str) or not self.protocol_id:
+            raise ValueError("invalid_sequence_sampling_protocol")
+        if type(self.samples_per_epoch) is not int or self.samples_per_epoch < 1:
+            raise ValueError("invalid_sequence_samples_per_epoch")
+        if self.plan_schema not in (SEQUENCE_PLAN_SCHEMA, SEQUENCE_PLAN_SCHEMA_V2):
+            raise ValueError("invalid_sequence_plan_schema")
+        if not isinstance(self.sample_schema, str) or not self.sample_schema:
+            raise ValueError("invalid_sequence_sample_schema")
+        if (
+            self.plan_schema >= SEQUENCE_PLAN_SCHEMA_V2
+            and self.samples_per_epoch % TBPTT_STEPS
+        ):
+            raise ValueError("sequence_samples_not_tbptt_aligned")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_schema": self.plan_schema,
+            "protocol_id": self.protocol_id,
+            "sample_schema": self.sample_schema,
+            "samples_per_epoch": self.samples_per_epoch,
+            "source_weights": "dataset-lock-v1",
+            "tbptt_alignment": TBPTT_STEPS,
+            "unique_supervision_per_epoch": True,
+            "without_replacement": True,
+        }
+
+    @property
+    def fingerprint(self) -> str:
+        return sha256(canonical_json_bytes(self.to_dict())).hexdigest()
+
+
+BCV1_SEQUENCE_SAMPLING_V2 = SequenceSamplingProtocol(
+    protocol_id="bcv1-sequence-sampling-v2",
+    samples_per_epoch=85_440,
+)
+
+
 def _sha_file(path: Path, reason: str) -> str:
     try:
         return sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
         raise DatasetLockError(reason) from exc
+
+
+def _legacy_sampling_protocol(lock: DatasetLock) -> SequenceSamplingProtocol:
+    return SequenceSamplingProtocol(
+        protocol_id="bcv1-sequence-sampling-v1",
+        samples_per_epoch=lock.samples_per_epoch,
+        plan_schema=SEQUENCE_PLAN_SCHEMA,
+        sample_schema=SEQUENCE_SAMPLE_SCHEMA,
+    )
 
 
 def _source_group(role: str) -> str:
@@ -128,6 +184,16 @@ def _waterfill(
     return counts
 
 
+def _require_source_capacity(
+    capacities: Mapping[str, int], quotas: Mapping[str, int]
+) -> None:
+    if any(
+        source not in capacities or capacities[source] < quota
+        for source, quota in quotas.items()
+    ):
+        raise DatasetLockError("sequence_source_quota_exceeds_unique_capacity")
+
+
 @dataclass(frozen=True, slots=True)
 class SequencePerspective:
     assignment: EvaluationAssignment
@@ -190,6 +256,10 @@ class SequencePlan:
     mode: str
     epoch: int
     seed: int
+    plan_schema: int
+    sampling_protocol: str
+    sampling_protocol_sha256: str
+    samples_per_epoch: int
     dataset_lock_sha256: str
     assignments_sha256: str
     labels_manifest_sha256: str
@@ -206,7 +276,7 @@ class SequencePlan:
     sample_keys_sha256: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "assignments_sha256": self.assignments_sha256,
             "batch_groups": [list(group) for group in self.batch_groups],
             "batch_size": self.batch_size,
@@ -225,11 +295,20 @@ class SequencePlan:
             "sample_keys_sha256": self.sample_keys_sha256,
             "sampler_fingerprint": self.sampler_fingerprint,
             "samples": [item.to_dict() for item in self.samples],
-            "schema": SEQUENCE_PLAN_SCHEMA,
+            "schema": self.plan_schema,
             "source_counts": dict(self.source_counts),
             "supervised_frames": self.supervised_frames,
             "tbptt_steps": TBPTT_STEPS,
         }
+        if self.plan_schema >= SEQUENCE_PLAN_SCHEMA_V2:
+            result.update(
+                {
+                    "sampling_protocol": self.sampling_protocol,
+                    "sampling_protocol_sha256": self.sampling_protocol_sha256,
+                    "samples_per_epoch": self.samples_per_epoch,
+                }
+            )
+        return result
 
     def to_bytes(self) -> bytes:
         return canonical_json_bytes(self.to_dict())
@@ -319,6 +398,7 @@ class _SequenceInventory:
         *,
         evaluation_slice: str,
         expected_frame_audit_sha256: str,
+        samples_per_epoch: int | None = None,
     ) -> None:
         if evaluation_slice not in (REPLAY_TRAIN, REPLAY_VALIDATION):
             raise DatasetLockError("sequence_slice_not_authorized")
@@ -379,13 +459,13 @@ class _SequenceInventory:
                 capacities[_source_group(assignment.teacher_role)] += min(
                     valid, self.lock.max_frames_per_perspective_per_epoch
                 )
-            quotas = _allocate_weighted(
-                self.lock.samples_per_epoch, self.lock.weights
+            quota_total = (
+                self.lock.samples_per_epoch
+                if samples_per_epoch is None
+                else samples_per_epoch
             )
-            if any(capacities[source] < quota for source, quota in quotas.items()):
-                raise DatasetLockError(
-                    "sequence_source_quota_exceeds_unique_capacity"
-                )
+            quotas = _allocate_weighted(quota_total, self.lock.weights)
+            _require_source_capacity(capacities, quotas)
         allowed_paths = []
         for _key, entry, _assignment in entries:
             shard = entry.get("shard")
@@ -553,6 +633,7 @@ def _sample_for_interval(
     dataset_lock_sha256: str,
     seed: int,
     epoch: int,
+    sampling_protocol: SequenceSamplingProtocol,
 ) -> SequenceSample:
     valid = perspective.valid_loss_indices
     if not 0 < q <= len(valid):
@@ -570,11 +651,13 @@ def _sample_for_interval(
         "dataset_lock_sha256": dataset_lock_sha256,
         "epoch": epoch,
         "perspective": list(perspective.key),
-        "schema": SEQUENCE_SAMPLE_SCHEMA,
+        "schema": sampling_protocol.sample_schema,
         "supervised_turns_sha256": supervised_sha,
         "target_start_turn": target_start,
         "target_stop_turn": target_stop,
     }
+    if sampling_protocol.plan_schema >= SEQUENCE_PLAN_SCHEMA_V2:
+        sample_payload["sampling_protocol_sha256"] = sampling_protocol.fingerprint
     sample_key = sha256(canonical_json_bytes(sample_payload)).hexdigest()
     history_only = sum(
         target_start <= index < target_stop
@@ -604,6 +687,7 @@ class SequenceTrainingSampler:
         seed: int = 0,
         batch_size: int = 4,
         expected_frame_audit_sha256: str,
+        sampling_protocol: SequenceSamplingProtocol | None = None,
     ) -> None:
         if type(seed) is not int or seed < 0:
             raise ValueError("seed must be a non-negative integer")
@@ -611,14 +695,25 @@ class SequenceTrainingSampler:
             raise ValueError("batch_size must be positive")
         self.seed = seed
         self.batch_size = batch_size
+        if sampling_protocol is not None and not isinstance(
+            sampling_protocol, SequenceSamplingProtocol
+        ):
+            raise TypeError("invalid_sequence_sampling_protocol")
+        requested_samples = (
+            None
+            if sampling_protocol is None
+            else sampling_protocol.samples_per_epoch
+        )
         self.inventory = _SequenceInventory(
             labels,
             dataset_lock_path,
             frame_audit_path,
             evaluation_slice=REPLAY_TRAIN,
             expected_frame_audit_sha256=expected_frame_audit_sha256,
+            samples_per_epoch=requested_samples,
         )
         self.lock = self.inventory.lock
+        self.sampling_protocol = sampling_protocol or _legacy_sampling_protocol(self.lock)
         self.sampler_fingerprint = _sha_file(
             Path(__file__), "missing_sequence_sampler_source"
         )
@@ -626,7 +721,9 @@ class SequenceTrainingSampler:
     def plan_epoch(self, epoch: int) -> SequencePlan:
         if type(epoch) is not int or epoch < 0:
             raise ValueError("epoch must be a non-negative integer")
-        quotas = _allocate_weighted(self.lock.samples_per_epoch, self.lock.weights)
+        quotas = _allocate_weighted(
+            self.sampling_protocol.samples_per_epoch, self.lock.weights
+        )
         by_source: dict[str, list[SequencePerspective]] = defaultdict(list)
         for perspective in self.inventory.perspectives:
             by_source[perspective.source_group].append(perspective)
@@ -668,6 +765,7 @@ class SequenceTrainingSampler:
                 dataset_lock_sha256=self.inventory.dataset_lock_sha256,
                 seed=self.seed,
                 epoch=epoch,
+                sampling_protocol=self.sampling_protocol,
             )
             for perspective, count in counts.items()
             if count
@@ -686,6 +784,10 @@ class SequenceTrainingSampler:
             mode="train",
             epoch=epoch,
             seed=self.seed,
+            plan_schema=self.sampling_protocol.plan_schema,
+            sampling_protocol=self.sampling_protocol.protocol_id,
+            sampling_protocol_sha256=self.sampling_protocol.fingerprint,
+            samples_per_epoch=self.sampling_protocol.samples_per_epoch,
             inventory=self.inventory,
             sampler_fingerprint=self.sampler_fingerprint,
             batch_size=self.batch_size,
@@ -720,9 +822,14 @@ class SequenceValidationReader:
         *,
         batch_size: int = 4,
         expected_frame_audit_sha256: str,
+        sampling_protocol: SequenceSamplingProtocol | None = None,
     ) -> None:
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch_size must be positive")
+        if sampling_protocol is not None and not isinstance(
+            sampling_protocol, SequenceSamplingProtocol
+        ):
+            raise TypeError("invalid_sequence_sampling_protocol")
         self.seed = 0
         self.batch_size = batch_size
         self.inventory = _SequenceInventory(
@@ -733,6 +840,7 @@ class SequenceValidationReader:
             expected_frame_audit_sha256=expected_frame_audit_sha256,
         )
         self.lock = self.inventory.lock
+        self.sampling_protocol = sampling_protocol or _legacy_sampling_protocol(self.lock)
         self.sampler_fingerprint = _sha_file(
             Path(__file__), "missing_sequence_sampler_source"
         )
@@ -746,11 +854,15 @@ class SequenceValidationReader:
                 "dataset_lock_sha256": self.inventory.dataset_lock_sha256,
                 "epoch": 0,
                 "perspective": list(perspective.key),
-                "schema": SEQUENCE_SAMPLE_SCHEMA,
+                "schema": self.sampling_protocol.sample_schema,
                 "supervised_turns_sha256": supervised_sha,
                 "target_start_turn": 0,
                 "target_stop_turn": perspective.physical_frames,
             }
+            if self.sampling_protocol.plan_schema >= SEQUENCE_PLAN_SCHEMA_V2:
+                payload["sampling_protocol_sha256"] = (
+                    self.sampling_protocol.fingerprint
+                )
             samples.append(SequenceSample(
                 perspective_key=perspective.key,
                 sample_key=sha256(canonical_json_bytes(payload)).hexdigest(),
@@ -765,6 +877,10 @@ class SequenceValidationReader:
             mode="validation",
             epoch=0,
             seed=0,
+            plan_schema=self.sampling_protocol.plan_schema,
+            sampling_protocol=self.sampling_protocol.protocol_id,
+            sampling_protocol_sha256=self.sampling_protocol.fingerprint,
+            samples_per_epoch=self.sampling_protocol.samples_per_epoch,
             inventory=self.inventory,
             sampler_fingerprint=self.sampler_fingerprint,
             batch_size=self.batch_size,
@@ -791,6 +907,10 @@ def _make_plan(
     mode: str,
     epoch: int,
     seed: int,
+    plan_schema: int,
+    sampling_protocol: str,
+    sampling_protocol_sha256: str,
+    samples_per_epoch: int,
     inventory: _SequenceInventory,
     sampler_fingerprint: str,
     batch_size: int,
@@ -817,6 +937,10 @@ def _make_plan(
         mode=mode,
         epoch=epoch,
         seed=seed,
+        plan_schema=plan_schema,
+        sampling_protocol=sampling_protocol,
+        sampling_protocol_sha256=sampling_protocol_sha256,
+        samples_per_epoch=samples_per_epoch,
         dataset_lock_sha256=inventory.dataset_lock_sha256,
         assignments_sha256=inventory.lock.assignments_sha256,
         labels_manifest_sha256=inventory.labels_manifest_sha256,
@@ -845,6 +969,10 @@ def _validate_plan_binding(
         plan.mode != expected_mode
         or plan.seed != owner.seed
         or plan.batch_size != owner.batch_size
+        or plan.plan_schema != owner.sampling_protocol.plan_schema
+        or plan.sampling_protocol != owner.sampling_protocol.protocol_id
+        or plan.sampling_protocol_sha256 != owner.sampling_protocol.fingerprint
+        or plan.samples_per_epoch != owner.sampling_protocol.samples_per_epoch
         or plan.dataset_lock_sha256 != inventory.dataset_lock_sha256
         or plan.assignments_sha256 != inventory.lock.assignments_sha256
         or plan.labels_manifest_sha256 != inventory.labels_manifest_sha256
