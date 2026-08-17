@@ -45,6 +45,14 @@ assert _PAIR_SPEC is not None and _PAIR_SPEC.loader is not None
 _PAIR_TOOL = module_from_spec(_PAIR_SPEC)
 _PAIR_SPEC.loader.exec_module(_PAIR_TOOL)
 
+_ROOT_AUDIT_PATH = Path(__file__).parents[1] / "tools" / "audit_bcv0_pass_root.py"
+_ROOT_AUDIT_SPEC = spec_from_file_location(
+    "audit_bcv0_pass_root", _ROOT_AUDIT_PATH
+)
+assert _ROOT_AUDIT_SPEC is not None and _ROOT_AUDIT_SPEC.loader is not None
+_ROOT_AUDIT_TOOL = module_from_spec(_ROOT_AUDIT_SPEC)
+_ROOT_AUDIT_SPEC.loader.exec_module(_ROOT_AUDIT_TOOL)
+
 
 FEATURES = (
     "source_armies", "movable_armies", "capture_margin", "fog_type",
@@ -424,6 +432,7 @@ def test_bcv0_policy_obeys_observable_mask(tmp_path: Path) -> None:
     observation = get_observation(state, 0)
     policy = BCPolicy(BCV0Model(hidden=8, key=jax.random.PRNGKey(0)))
     decision = policy.decide(observation, 0, jax.random.PRNGKey(1))
+    assert not decision.diagnostics
     assert decision.action in decision.rule_decision.state.observable_actions
     assert decision.rule_decision.result.action == decision.action
     assert decision.decision_ms >= 0
@@ -435,6 +444,27 @@ def test_bc_pair_protocol_includes_all_frozen_opponents() -> None:
         "Hunter",
         "Expander",
     )
+
+
+def test_bcv1_preflight_gate_fails_closed_on_all_pass() -> None:
+    all_pass = {
+        "requested_pass_rate": 1.0,
+        "executed_move_rate": 0.0,
+        "action_entropy_nats": 0.0,
+        "unique_move_count": 0,
+        "model_fallbacks": 100,
+    }
+    healthy = {
+        "requested_pass_rate": 0.25,
+        "executed_move_rate": 0.75,
+        "action_entropy_nats": 1.0,
+        "unique_move_count": 12,
+        "model_fallbacks": 0,
+    }
+
+    assert not _ROOT_AUDIT_TOOL.bcv1_preflight_gate(all_pass)["passed"]
+    assert not _ROOT_AUDIT_TOOL.bcv1_preflight_gate({})["passed"]
+    assert _ROOT_AUDIT_TOOL.bcv1_preflight_gate(healthy)["passed"]
 
 
 def test_bcv0_evaluation_reports_excluded_invalid_frames(tmp_path: Path) -> None:
