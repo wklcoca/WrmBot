@@ -972,6 +972,12 @@ def bcv1_preflight_gate(metrics: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _markdown(report: Mapping[str, Any]) -> str:
+    contract = report["candidate_runtime_contract"]
+    metrics = report["post_fix_online_metrics"]
+    checkpoint = report["checkpoint"]
+    slices = report["model_collapse_evidence"][
+        "allowed_offline_slice_statistics"
+    ]["slices"]
     lines = [
         "# BC-v0 All-PASS Root Cause Audit",
         "",
@@ -979,12 +985,40 @@ def _markdown(report: Mapping[str, Any]) -> str:
         "",
         str(report["verdict"]),
         "",
-        "## State Comparisons",
+        "## Post-fix Online Result",
+        "",
+        (
+            f"Across {metrics['turns']:,} turns, requested PASS rate is "
+            f"{metrics['requested_pass_rate']:.2%}, executed move rate is "
+            f"{metrics['executed_move_rate']:.2%}, action entropy is "
+            f"{metrics['action_entropy_nats']:.4f} nats, and there are "
+            f"{metrics['unique_move_count']} unique moves with "
+            f"{metrics['model_fallbacks']} model fallbacks."
+        ),
+        "",
+        "## Candidate Runtime Contract",
+        "",
+        (
+            f"{contract['states_with_domain_difference']} of "
+            f"{contract['states_audited']} audited states differ between offline "
+            f"Top-16 and timed Top-9. The supervised training plan is never "
+            f"missing, and {contract['states_where_full_domain_changes_pass_to_non_pass']} "
+            "counterfactual states change PASS to a move."
+        ),
+        "",
+        str(contract["conclusion"]),
         "",
         "| State | Turn | Full/Timed candidates | Full top | Timed top | Requested | Executed | Domain differs |",
         "|---|---:|---:|---|---|---|---|---|",
     ]
-    for item in report["states"]:
+    notable = [
+        item for item in report["states"]
+        if item["state_id"] == "training_non_pass"
+        or not item["candidate_domain_audit"]["comparison"]["identical"]
+        or item["candidate_domain_audit"]["counterfactual"]
+        ["offline_domain_changes_pass_to_non_pass"]
+    ]
+    for item in notable:
         domains = item["candidate_domain_audit"]
         full = domains["regenerated_offline_top16_domain"]
         timed = domains["runtime_timed_top9_domain"]
@@ -999,9 +1033,36 @@ def _markdown(report: Mapping[str, Any]) -> str:
         )
     lines.extend([
         "",
-        "## Candidate Runtime Contract",
+        "Full per-state candidates, masks, logits, probabilities, selections, and "
+        "executor results are stored in the JSON and tensor archive.",
         "",
-        str(report["candidate_runtime_contract"]["conclusion"]),
+        "## Allowed Offline Slices",
+        "",
+        "| Slice | Frames | Requested PASS | Requested entropy | Candidate entropy | Unique actions |",
+        "|---|---:|---:|---:|---:|---:|",
+    ])
+    for name in (REPLAY_VALIDATION, REPLAY_TEST):
+        item = slices[name]
+        lines.append(
+            f"| {name} | {item['evaluated_frames']:,} | "
+            f"{item['requested_pass_rate']:.2%} | "
+            f"{item['requested_action_entropy_nats']:.4f} | "
+            f"{item['masked_candidate_entropy_mean_nats']:.4f} | "
+            f"{item['unique_requested_actions']:,} |"
+        )
+    lines.extend([
+        "",
+        "No player or version holdout labels were opened.",
+        "",
+        "## Checkpoint",
+        "",
+        (
+            f"Load result: `{checkpoint['load_result']}`; parameter coverage: "
+            f"{checkpoint['parameter_coverage']:.0%}; array leaves: "
+            f"{checkpoint['loaded_array_leaves']}/{checkpoint['template_array_leaves']}; "
+            f"policy/evaluator parameters identical: "
+            f"{checkpoint['evaluator_policy_parameters_identical']}."
+        ),
         "",
         "## BC-v1 Preflight Gate",
         "",

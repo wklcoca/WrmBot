@@ -234,6 +234,16 @@ def _assert_repeat(
 
 
 def _markdown_report(report: dict[str, Any]) -> str:
+    total_turns = sum(game["action_summary"]["turns"] for game in report["games"])
+    requested_passes = sum(
+        game["action_summary"]["requested_passes"] for game in report["games"]
+    )
+    movement_actions = sum(
+        game["action_summary"]["movement_actions"] for game in report["games"]
+    )
+    rejected_requests = sum(
+        game["action_summary"]["rejected_requests"] for game in report["games"]
+    )
     lines = [
         "# BC-v0 Replay and Defect Diagnostic",
         "",
@@ -266,9 +276,11 @@ def _markdown_report(report: dict[str, Any]) -> str:
         "## Behavior Markers",
         "",
         (
-            f"BC-v0 requested and executed PASS on all "
-            f"{sum(game['action_summary']['turns'] for game in report['games']):,} "
-            "recorded turns. No requests were rejected by the executor."
+            f"Across {total_turns:,} recorded turns, BC-v0 requested PASS on "
+            f"{requested_passes:,} ({requested_passes / max(total_turns, 1):.2%}) "
+            f"and executed {movement_actions:,} movement actions "
+            f"({movement_actions / max(total_turns, 1):.2%}). The executor "
+            f"rejected {rejected_requests:,} requests."
         ),
         "",
     ])
