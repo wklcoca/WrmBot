@@ -975,6 +975,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
     contract = report["candidate_runtime_contract"]
     metrics = report["post_fix_online_metrics"]
     checkpoint = report["checkpoint"]
+    options = report["candidate_contract_options"]
     slices = report["model_collapse_evidence"][
         "allowed_offline_slice_statistics"
     ]["slices"]
@@ -1035,6 +1036,18 @@ def _markdown(report: Mapping[str, Any]) -> str:
         "",
         "Full per-state candidates, masks, logits, probabilities, selections, and "
         "executor results are stored in the JSON and tensor archive.",
+        "",
+        "### Options (No Direction Selected)",
+        "",
+        "**A. Online full domain.** "
+        + str(options["option_a_online_full_domain"]["computation"])
+        + " "
+        + str(options["option_a_online_full_domain"]["b2_and_assets"]),
+        "",
+        "**B. Train runtime-bounded domain.** "
+        + str(options["option_b_train_runtime_bounded_domain"]["computation"])
+        + " "
+        + str(options["option_b_train_runtime_bounded_domain"]["b2_and_assets"]),
         "",
         "## Allowed Offline Slices",
         "",
