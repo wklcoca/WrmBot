@@ -20,6 +20,7 @@ import jax.random as jrandom
 from generals import GeneralsEnv, get_observation
 from generals.agents import ExpanderAgent, HunterAgent
 from generals.core.action import compute_valid_move_mask
+from generals.core.game import _determine_move_order, execute_action
 
 from wrmbot.adapters import rule_input_from_observation
 from wrmbot.rules import (
@@ -34,6 +35,8 @@ from wrmbot.rules import (
     Terrain,
     ExecutionStatus,
 )
+
+from wrmbot.diagnostic_replay import ActionTrace
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +317,7 @@ def run_policy_game(
     env: GeneralsEnv | None = None,
     pool: Any | None = None,
     game_id: str | None = None,
+    recorder: Any | None = None,
 ) -> PolicyGameResult:
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be a non-negative integer")
@@ -341,6 +345,14 @@ def run_policy_game(
     game_id = game_id or (
         f"policy-{seed:03d}-{policy_ids[0]}-vs-{policy_ids[1]}"
     )
+    if recorder is not None:
+        recorder.start_game(
+            game_id=game_id,
+            seed=seed,
+            policy_ids=policy_ids,
+            config=config,
+            state=state,
+        )
     trajectory = sha256()
     plan_counts: Counter[tuple[str, str]] = Counter()
     decision_ms: tuple[list[float], list[float]] = ([], [])
@@ -407,7 +419,17 @@ def run_policy_game(
             actions.append(jnp.asarray(action.as_vector(), dtype=jnp.int32))
         action_batch = jnp.stack(actions)
         trajectory.update(action_batch.tobytes())
-        timestep, state = env.step(state, action_batch, pool)
+        trace = _trace_actual_actions(state, action_batch) if recorder is not None else None
+        timestep, next_state = env.step(state, action_batch, pool)
+        if recorder is not None:
+            recorder.record_turn(
+                state=state,
+                observations=observations,
+                decisions=decisions,
+                trace=trace,
+                terminal_state=timestep.last_state,
+            )
+        state = next_state
         turns += 1
         terminated = bool(timestep.terminated)
         truncated = bool(timestep.truncated)
@@ -425,7 +447,7 @@ def run_policy_game(
     else:
         termination_reason = "simulator_error"
 
-    return PolicyGameResult(
+    result = PolicyGameResult(
         game_id,
         seed,
         policy_ids,  # type: ignore[arg-type]
@@ -448,6 +470,38 @@ def run_policy_game(
         termination_reason,
         tuple(executor_fallbacks),  # type: ignore[arg-type]
         tuple(no_legal_action_frames),  # type: ignore[arg-type]
+    )
+    if recorder is not None:
+        recorder.finish_game(result)
+    return result
+
+
+def _trace_actual_actions(state: Any, action_batch: Any) -> ActionTrace:
+    """Trace simulator execution on immutable shadow states for replay output."""
+
+    first = int(_determine_move_order(state, action_batch))
+    order = (first, 1 - first)
+    requested = tuple(
+        PrimitiveAction.from_vector(tuple(int(item) for item in action_batch[player]))
+        for player in (0, 1)
+    )
+    actual: list[PrimitiveAction] = [
+        PrimitiveAction.pass_turn(), PrimitiveAction.pass_turn()
+    ]
+    shadow = state
+    for player in order:
+        updated = execute_action(shadow, player, action_batch[player])
+        changed = any(
+            not bool(jnp.array_equal(getattr(shadow, field), getattr(updated, field)))
+            for field in ("armies", "ownership", "ownership_neutral", "winner")
+        )
+        if changed:
+            actual[player] = requested[player]
+        shadow = updated
+    return ActionTrace(
+        order,
+        requested,  # type: ignore[arg-type]
+        tuple(actual),  # type: ignore[arg-type]
     )
 
 
