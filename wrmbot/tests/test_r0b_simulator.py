@@ -20,7 +20,7 @@ from wrmbot.simulator import (
     run_policy_game,
     summarize,
 )
-from wrmbot.rules import PrimitiveAction
+from wrmbot.rules import PlanType, PrimitiveAction
 
 
 class _PassPolicy:
@@ -29,7 +29,24 @@ class _PassPolicy:
 
     def decide(self, observation, player_id, key) -> PolicyDecision:
         del observation, player_id, key
-        return PolicyDecision(PrimitiveAction.pass_turn(), 0.0)
+        return PolicyDecision(
+            PrimitiveAction.pass_turn(),
+            0.0,
+            requested_plan_type=PlanType.PASS.value,
+        )
+
+
+class _ModelErrorPolicy:
+    policy_id = "model-error"
+
+    def decide(self, observation, player_id, key) -> PolicyDecision:
+        del observation, player_id, key
+        return PolicyDecision(
+            PrimitiveAction.pass_turn(),
+            0.0,
+            diagnostics=("model_fallback:forced",),
+            model_error="model_fallback:forced",
+        )
 
 
 def test_timed_pipeline_does_not_change_candidates() -> None:
@@ -97,6 +114,21 @@ def test_generic_runner_injects_both_policies() -> None:
     assert result.termination_reason == "truncated"
     assert result.executor_fallbacks == (0, 0)
     assert result.no_legal_action_frames == (0, 0)
+    assert result.requested_passes == (3, 3)
+    assert result.executed_moves == (0, 0)
+    assert result.model_errors == (0, 0)
+
+
+def test_model_errors_are_not_counted_as_requested_passes() -> None:
+    result = run_policy_game(
+        3,
+        (_ModelErrorPolicy(), _PassPolicy("pass")),
+        config=SimulatorConfig(grid_dims=(6, 6), truncation=3, pool_size=1),
+    )
+    assert result.requested_passes == (0, 3)
+    assert result.executed_moves == (0, 0)
+    assert result.model_errors == (3, 0)
+    assert result.executor_fallbacks == (0, 0)
 
 
 def test_paired_tournament_swaps_sides_and_is_deterministic() -> None:
@@ -124,6 +156,20 @@ def test_paired_tournament_swaps_sides_and_is_deterministic() -> None:
     assert first.illegal_actions == 0
     assert first.termination_reasons == second.termination_reasons
     assert first.termination_reasons == (("truncated", 4),)
+
+
+def test_paired_diagnostics_are_kept_separate_by_policy() -> None:
+    result = run_paired_tournament(
+        (2, 4),
+        _ModelErrorPolicy,
+        lambda: _PassPolicy("pass"),
+        config=SimulatorConfig(grid_dims=(6, 6), truncation=3, pool_size=1),
+        bootstrap_samples=10,
+    )
+    assert result.requested_passes == (0, 12)
+    assert result.executed_moves == (0, 0)
+    assert result.model_errors == (12, 0)
+    assert result.executor_fallbacks == 0
 
 
 def test_jsonl_log_contains_no_full_hidden_map(tmp_path) -> None:

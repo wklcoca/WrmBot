@@ -28,6 +28,14 @@ from .candidates import (
     GatherGenerator,
     InterceptGenerator,
 )
+from .candidate_contract import (
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
+    CANDIDATE_RUNTIME_CONTRACT_VERSION,
+    CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT,
+    candidate_runtime_contract,
+    require_candidate_runtime_contract,
+)
 from .decision import (
     ExecutionResult,
     ExecutionStatus,
@@ -46,6 +54,10 @@ __all__ = [
     "MAX_PER_GENERATOR",
     "OFFLINE_MAX_CANDIDATES",
     "PIPELINE_PER_GENERATOR_LIMIT",
+    "CANDIDATE_RUNTIME_CONTRACT_ID",
+    "CANDIDATE_RUNTIME_CONTRACT_SHA256",
+    "CANDIDATE_RUNTIME_CONTRACT_VERSION",
+    "CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT",
     "CandidatePlan",
     "CandidatePipeline",
     "CaptureCityGenerator",
@@ -75,4 +87,6 @@ __all__ = [
     "city_feasibility",
     "visible_threats",
     "feature_vector",
+    "candidate_runtime_contract",
+    "require_candidate_runtime_contract",
 ]

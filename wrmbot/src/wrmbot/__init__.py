@@ -10,6 +10,10 @@ from .rules import (
     MAX_PER_GENERATOR,
     OFFLINE_MAX_CANDIDATES,
     PIPELINE_PER_GENERATOR_LIMIT,
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
+    CANDIDATE_RUNTIME_CONTRACT_VERSION,
+    CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT,
     CandidatePlan,
     CandidatePipeline,
     CaptureCityGenerator,
@@ -39,6 +43,8 @@ from .rules import (
     compute_observable_actions,
     feature_vector,
     visible_threats,
+    candidate_runtime_contract,
+    require_candidate_runtime_contract,
 )
 
 __all__ = [
@@ -49,6 +55,10 @@ __all__ = [
     "MAX_PER_GENERATOR",
     "OFFLINE_MAX_CANDIDATES",
     "PIPELINE_PER_GENERATOR_LIMIT",
+    "CANDIDATE_RUNTIME_CONTRACT_ID",
+    "CANDIDATE_RUNTIME_CONTRACT_SHA256",
+    "CANDIDATE_RUNTIME_CONTRACT_VERSION",
+    "CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT",
     "CandidatePlan",
     "CandidatePipeline",
     "CaptureCityGenerator",
@@ -78,5 +88,7 @@ __all__ = [
     "compute_observable_actions",
     "feature_vector",
     "visible_threats",
+    "candidate_runtime_contract",
+    "require_candidate_runtime_contract",
     "__version__",
 ]

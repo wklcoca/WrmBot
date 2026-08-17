@@ -24,6 +24,7 @@ from wrmbot.rules import (
     PlanSelection,
     PlanType,
     RuleInput,
+    require_candidate_runtime_contract,
 )
 from wrmbot.simulator import Decision, PolicyDecision
 
@@ -135,6 +136,10 @@ class BCPolicy:
                 actual = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
                 if actual != expected:
                     raise ValueError("checkpoint_sha256_mismatch")
+            contract_id = metadata.get("candidate_runtime_contract")
+            contract_sha = metadata.get("candidate_runtime_contract_sha256")
+            if contract_id is not None or contract_sha is not None:
+                require_candidate_runtime_contract(contract_id, contract_sha)
         import jax
 
         template = BCV0Model(hidden=hidden, key=jax.random.PRNGKey(seed))
@@ -157,10 +162,11 @@ class BCPolicy:
         result = self.executor.execute(state, candidates, _PassSelector())
         decision = Decision(state, result, candidates, generator_ms)
         return PolicyDecision(
-            result.action,
-            (perf_counter() - started) * 1000.0,
-            decision,
+            action=result.action,
+            decision_ms=(perf_counter() - started) * 1000.0,
+            rule_decision=decision,
             diagnostics=(reason,),
+            model_error=reason,
         )
 
     def decide(
@@ -204,10 +210,11 @@ class BCPolicy:
             )
         decision = Decision(state, result, candidates, generation.generator_ms)
         return PolicyDecision(
-            result.action,
-            (perf_counter() - started) * 1000.0,
-            decision,
-            diagnostics,
+            action=result.action,
+            decision_ms=(perf_counter() - started) * 1000.0,
+            rule_decision=decision,
+            diagnostics=diagnostics,
+            requested_plan_type=selection.candidate.plan_type.value,
         )
 
 

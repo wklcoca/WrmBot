@@ -537,6 +537,64 @@ class BCV1Model(eqx.Module):
         return candidate_logits, action_logits, value, next_hidden
 
 
+def bcv1_step_batched(
+    model: BCV1Model,
+    batch: BCBatch,
+    belief_grid: Any,
+    hidden: Any,
+    previous_action: Any,
+) -> tuple[Any, Any, Any, Any]:
+    """Run one recurrent step with an explicit leading batch dimension."""
+
+    expected_ndim = {
+        "board": 4,
+        "board_positions": 4,
+        "global_features": 2,
+        "candidate_features": 3,
+        "candidate_mask": 2,
+        "positive_mask": 2,
+        "free_action_target": 1,
+        "action_mask": 4,
+        "action_target": 4,
+        "value_target": 1,
+    }
+    sizes: set[int] = set()
+    for field, ndim in expected_ndim.items():
+        value = getattr(batch, field)
+        if getattr(value, "ndim", None) != ndim:
+            raise TensorizationError(f"invalid_bcv1_online_{field}_shape")
+        sizes.add(int(value.shape[0]))
+    if len(sizes) != 1 or not sizes or next(iter(sizes)) < 1:
+        raise TensorizationError("invalid_bcv1_online_batch_shape")
+    batch_size = next(iter(sizes))
+    if getattr(belief_grid, "shape", None) != (
+        batch_size,
+        BELIEF_CHANNELS,
+        MAX_GRID,
+        MAX_GRID,
+    ):
+        raise TensorizationError("invalid_bcv1_online_belief_shape")
+    if getattr(hidden, "shape", None) != (batch_size, model.hidden):
+        raise TensorizationError("invalid_bcv1_online_hidden_shape")
+    if getattr(previous_action, "shape", None) != (
+        batch_size,
+        PREVIOUS_ACTION_FEATURES,
+    ):
+        raise TensorizationError("invalid_bcv1_online_previous_action_shape")
+
+    def run_one(*values: Any) -> tuple[Any, Any, Any, Any]:
+        current = BCBatch(*values[: len(BCBatch.__dataclass_fields__)])
+        belief, recurrent, previous = values[-3:]
+        return model.step(current, belief, recurrent, previous)
+
+    return jax.vmap(run_one)(
+        *(getattr(batch, field) for field in BCBatch.__dataclass_fields__),
+        belief_grid,
+        hidden,
+        previous_action,
+    )
+
+
 def _slice_batch(batch: BCBatch, start: int, stop: int) -> BCBatch:
     return BCBatch(
         *(getattr(batch, field)[:, start:stop] for field in BCBatch.__dataclass_fields__)
@@ -822,6 +880,7 @@ __all__ = [
     "BCV1StepResult",
     "bcv1_forward",
     "bcv1_forward_chunked",
+    "bcv1_step_batched",
     "bcv1_loss",
     "bcv1_parameter_sha256",
     "bcv1_train_step",

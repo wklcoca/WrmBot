@@ -184,6 +184,13 @@ def initialize_run(
     path = root / "run-manifest.json"
     if resume:
         actual = _read_canonical_json(path, "missing_run_manifest")
+        if "candidate_runtime_contract" in expected and (
+            actual.get("candidate_runtime_contract")
+            != expected.get("candidate_runtime_contract")
+            or actual.get("candidate_runtime_contract_sha256")
+            != expected.get("candidate_runtime_contract_sha256")
+        ):
+            raise GenerationError("candidate_runtime_contract_mismatch")
         if actual != expected:
             raise GenerationError("resume_run_manifest_mismatch")
         return

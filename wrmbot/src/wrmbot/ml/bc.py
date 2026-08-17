@@ -296,7 +296,7 @@ def tensorize_rule_input(
 ) -> BCBatch:
     """Build a single-example batch for online policy inference."""
 
-    return tensorize_record(rule_input_record(state, candidates))
+    return collate_examples((rule_input_record(state, candidates),))
 
 
 def _action_vector(action: list[int]) -> list[float]:

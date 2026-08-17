@@ -28,6 +28,7 @@ from wrmbot.rules import (
     ExecutionResult,
     FixedSelector,
     PlanExecutor,
+    PlanType,
     PlanSelector,
     PrimitiveAction,
     RuleInput,
@@ -82,6 +83,8 @@ class PolicyDecision:
     decision_ms: float
     rule_decision: Decision | None = None
     diagnostics: tuple[str, ...] = ()
+    requested_plan_type: str | None = None
+    model_error: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.action, PrimitiveAction):
@@ -92,6 +95,18 @@ class PolicyDecision:
             not isinstance(item, str) for item in self.diagnostics
         ):
             raise TypeError("diagnostics must be a tuple of strings")
+        if self.requested_plan_type is not None and not isinstance(
+            self.requested_plan_type, str
+        ):
+            raise TypeError("requested_plan_type must be a string or None")
+        if self.requested_plan_type is not None and self.requested_plan_type not in {
+            item.value for item in PlanType
+        }:
+            raise ValueError("requested_plan_type must be a canonical plan type")
+        if self.model_error is not None and not isinstance(self.model_error, str):
+            raise TypeError("model_error must be a string or None")
+        if self.model_error == "":
+            raise ValueError("model_error must be non-empty")
 
 
 @runtime_checkable
@@ -135,9 +150,12 @@ class FixedRulePolicy:
             executor=self.executor,
         )
         return PolicyDecision(
-            rule_decision.result.action,
-            (perf_counter() - started) * 1000.0,
-            rule_decision,
+            action=rule_decision.result.action,
+            decision_ms=(perf_counter() - started) * 1000.0,
+            rule_decision=rule_decision,
+            requested_plan_type=(
+                rule_decision.result.selection.candidate.plan_type.value
+            ),
         )
 
 
@@ -201,6 +219,9 @@ class PolicyGameResult:
     termination_reason: str = "unknown"
     executor_fallbacks: tuple[int, int] = (0, 0)
     no_legal_action_frames: tuple[int, int] = (0, 0)
+    requested_passes: tuple[int, int] = (0, 0)
+    executed_moves: tuple[int, int] = (0, 0)
+    model_errors: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +250,9 @@ class PairedTournamentResult:
     termination_reasons: tuple[tuple[str, int], ...] = ()
     executor_fallbacks: int = 0
     no_legal_action_frames: int = 0
+    requested_passes: tuple[int, int] = (0, 0)
+    executed_moves: tuple[int, int] = (0, 0)
+    model_errors: tuple[int, int] = (0, 0)
 
 
 class JsonlDecisionLogger:
@@ -365,6 +389,9 @@ def run_policy_game(
     hidden_mountain_noops = [0, 0]
     executor_fallbacks = [0, 0]
     no_legal_action_frames = [0, 0]
+    requested_passes = [0, 0]
+    executed_moves = [0, 0]
+    model_errors = [0, 0]
     turns = 0
     terminated = truncated = False
     winner = -1
@@ -397,6 +424,12 @@ def run_policy_game(
                 no_legal_action_frames[player_id] += 1
             if action not in rule_states[player_id].observable_actions:
                 illegal_actions[player_id] += 1
+            if policy_decision.requested_plan_type == PlanType.PASS.value:
+                requested_passes[player_id] += 1
+            if not action.is_pass:
+                executed_moves[player_id] += 1
+            if policy_decision.model_error is not None:
+                model_errors[player_id] += 1
             if policy_decision.rule_decision is not None:
                 if (
                     policy_decision.rule_decision.result.status
@@ -466,6 +499,9 @@ def run_policy_game(
         termination_reason,
         tuple(executor_fallbacks),  # type: ignore[arg-type]
         tuple(no_legal_action_frames),  # type: ignore[arg-type]
+        tuple(requested_passes),  # type: ignore[arg-type]
+        tuple(executed_moves),  # type: ignore[arg-type]
+        tuple(model_errors),  # type: ignore[arg-type]
     )
 
 
@@ -656,6 +692,42 @@ def run_paired_tournament(
             sum(game.no_legal_action_frames)
             for pair in pairs
             for game in pair.games
+        ),
+        (
+            sum(
+                pair.games[0].requested_passes[0]
+                + pair.games[1].requested_passes[1]
+                for pair in pairs
+            ),
+            sum(
+                pair.games[0].requested_passes[1]
+                + pair.games[1].requested_passes[0]
+                for pair in pairs
+            ),
+        ),
+        (
+            sum(
+                pair.games[0].executed_moves[0]
+                + pair.games[1].executed_moves[1]
+                for pair in pairs
+            ),
+            sum(
+                pair.games[0].executed_moves[1]
+                + pair.games[1].executed_moves[0]
+                for pair in pairs
+            ),
+        ),
+        (
+            sum(
+                pair.games[0].model_errors[0]
+                + pair.games[1].model_errors[1]
+                for pair in pairs
+            ),
+            sum(
+                pair.games[0].model_errors[1]
+                + pair.games[1].model_errors[0]
+                for pair in pairs
+            ),
         ),
     )
 

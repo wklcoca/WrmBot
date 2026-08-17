@@ -424,6 +424,8 @@ def test_bcv0_policy_obeys_observable_mask(tmp_path: Path) -> None:
     observation = get_observation(state, 0)
     policy = BCPolicy(BCV0Model(hidden=8, key=jax.random.PRNGKey(0)))
     decision = policy.decide(observation, 0, jax.random.PRNGKey(1))
+    assert decision.model_error is None
+    assert decision.requested_plan_type is not None
     assert decision.action in decision.rule_decision.state.observable_actions
     assert decision.rule_decision.result.action == decision.action
     assert decision.decision_ms >= 0

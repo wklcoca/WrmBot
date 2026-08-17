@@ -20,6 +20,12 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
+from wrmbot.rules import (
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
+    require_candidate_runtime_contract,
+)
+
 from .bc import BCBatch, BCLoss, FEATURE_ORDER, PLAN_TYPES
 from .bcv1 import (
     BCV1Model,
@@ -931,6 +937,8 @@ def training_code_fingerprint(root: str | Path) -> str:
         "wrmbot/src/wrmbot/ml/sequence.py",
         "wrmbot/src/wrmbot/ml/generation.py",
         "wrmbot/src/wrmbot/ml/training_v1.py",
+        "wrmbot/src/wrmbot/rules/candidate_contract.py",
+        "wrmbot/src/wrmbot/rules/candidates.py",
         "wrmbot/tools/train_bc_v1.py",
         "wrmbot/requirements-cloud-lock.txt",
     )
@@ -971,6 +979,10 @@ def build_training_run_manifest(
         "b2_generation_tree_sha256": provenance[
             "b2_generation_tree_sha256"
         ],
+        "candidate_runtime_contract": CANDIDATE_RUNTIME_CONTRACT_ID,
+        "candidate_runtime_contract_sha256": (
+            CANDIDATE_RUNTIME_CONTRACT_SHA256
+        ),
         "config": config.to_dict(),
         "dataset_lock_sha256": provenance["dataset_lock_sha256"],
         "formal": formal,
@@ -1020,6 +1032,10 @@ def resume_bcv1_training(
     run_manifest: Mapping[str, Any],
     config: BCV1TrainingConfig,
 ) -> tuple[BCV1Model, Any, LoadedGeneration, LoadedGeneration]:
+    require_candidate_runtime_contract(
+        run_manifest.get("candidate_runtime_contract"),
+        run_manifest.get("candidate_runtime_contract_sha256"),
+    )
     latest, best = resume_generation(output_dir, run_manifest)
     if latest is None or best is None:
         raise BCV1TrainingError("missing_bcv1_training_generation")

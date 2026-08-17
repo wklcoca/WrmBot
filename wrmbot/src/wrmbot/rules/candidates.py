@@ -6,6 +6,8 @@ from collections import deque
 from dataclasses import dataclass
 from time import perf_counter_ns
 
+from .candidate_contract import CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT
+
 from .contracts import (
     CandidatePlan,
     CellView,
@@ -21,12 +23,10 @@ from .contracts import (
 
 
 MAX_PER_GENERATOR = 16
-MAX_CANDIDATES = 48
+MAX_CANDIDATES = 5 * CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT + 2
 OFFLINE_MAX_CANDIDATES = 5 * MAX_PER_GENERATOR + 2
-# Public generators retain their 16-plan exploration cap for offline work.
-# The online pipeline stays below the 48-plan budget: five families × 9 plus
-# the two sentinel candidates yields an absolute maximum of 47.
-PIPELINE_PER_GENERATOR_LIMIT = 9
+# Runtime and label export share one deterministic Top-16 candidate domain.
+PIPELINE_PER_GENERATOR_LIMIT = CANDIDATE_RUNTIME_PER_GENERATOR_LIMIT
 _GENERATOR_NAME = "wrmbot.r1"
 
 
@@ -689,20 +689,14 @@ class CandidatePipeline:
         return self._assemble(state, expand, gather, cities, defense, intercept)
 
     def evaluate_offline(self, state: RuleInput, /) -> RuleOutput:
-        """Return all per-family Top-16 candidates for label/coverage analysis.
-
-        This method is deliberately offline-only.  Runtime selection must use
-        :meth:`evaluate`, whose 47-plan ceiling is part of the online latency
-        contract.  Keeping both paths in one deterministic pipeline prevents
-        the labeler from silently using another generator implementation.
-        """
+        """Return the same deterministic Top-16 domain used at runtime."""
         return self._assemble(
             state,
-            self.expand.generate(state),
-            self.gather.generate(state),
-            self.capture_city.generate(state),
-            self.defend_general.generate(state),
-            self.intercept.generate(state),
+            self.expand.generate(state)[:PIPELINE_PER_GENERATOR_LIMIT],
+            self.gather.generate(state)[:PIPELINE_PER_GENERATOR_LIMIT],
+            self.capture_city.generate(state)[:PIPELINE_PER_GENERATOR_LIMIT],
+            self.defend_general.generate(state)[:PIPELINE_PER_GENERATOR_LIMIT],
+            self.intercept.generate(state)[:PIPELINE_PER_GENERATOR_LIMIT],
         )
 
     def evaluate_timed(self, state: RuleInput, /) -> GenerationResult:

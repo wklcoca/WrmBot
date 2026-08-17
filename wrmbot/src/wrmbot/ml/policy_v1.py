@@ -12,6 +12,8 @@ import jax.numpy as jnp
 
 from wrmbot.adapters import rule_input_from_observation
 from wrmbot.rules import (
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
     CandidatePipeline,
     CandidatePlan,
     PlanExecutor,
@@ -19,12 +21,14 @@ from wrmbot.rules import (
     PlanType,
     PrimitiveAction,
     RuleInput,
+    require_candidate_runtime_contract,
 )
 from wrmbot.simulator import Decision, PolicyDecision
 
-from .bc import BCBatch, TensorizationError, select_plan, tensorize_rule_input
+from .bc import TensorizationError, select_plan, tensorize_rule_input
 from .bcv1 import (
     BCV1Model,
+    bcv1_step_batched,
     bcv1_parameter_sha256,
     encode_previous_action,
     initial_belief_grid,
@@ -67,16 +71,6 @@ class _ModelThenPassSelector:
         return self.pass_selector.select(state, candidates, excluded)
 
 
-def _single(batch: BCBatch) -> BCBatch:
-    if batch.board.ndim == 3:
-        return batch
-    if batch.board.ndim != 4 or batch.board.shape[0] != 1:
-        raise TensorizationError("invalid_model_batch_shape")
-    return BCBatch(
-        *(getattr(batch, field)[0] for field in BCBatch.__dataclass_fields__)
-    )
-
-
 class BCV1Policy:
     """Episode-aware policy with causal belief and recurrent hidden state."""
 
@@ -87,11 +81,18 @@ class BCV1Policy:
         policy_id: str = "bc-v1",
         pipeline: CandidatePipeline | None = None,
         executor: PlanExecutor | None = None,
+        expected_candidate_contract_sha256: str = (
+            CANDIDATE_RUNTIME_CONTRACT_SHA256
+        ),
     ) -> None:
         if not isinstance(model, BCV1Model):
             raise TypeError("model must be BCV1Model")
         if not isinstance(policy_id, str) or not policy_id:
             raise ValueError("policy_id must be a non-empty string")
+        require_candidate_runtime_contract(
+            CANDIDATE_RUNTIME_CONTRACT_ID,
+            expected_candidate_contract_sha256,
+        )
         self.model = model
         self.policy_id = policy_id
         self.pipeline = pipeline or CandidatePipeline()
@@ -112,11 +113,19 @@ class BCV1Policy:
         pipeline: CandidatePipeline | None = None,
         executor: PlanExecutor | None = None,
         policy_id: str = "bc-v1",
+        manifest: str | Path,
     ) -> "BCV1Policy":
         template = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
         loaded = load_bcv1_checkpoint(template, checkpoint)
         if expected_sha256 is not None and bcv1_parameter_sha256(loaded) != expected_sha256:
             raise ValueError("checkpoint_parameter_sha256_mismatch")
+        import json
+
+        metadata = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        require_candidate_runtime_contract(
+            metadata.get("candidate_runtime_contract"),
+            metadata.get("candidate_runtime_contract_sha256"),
+        )
         return cls(
             loaded,
             policy_id=policy_id,
@@ -153,14 +162,17 @@ class BCV1Policy:
         generator_ms: tuple[tuple[str, float], ...],
         started: float,
         reason: str,
+        *,
+        is_model_error: bool = False,
     ) -> PolicyDecision:
         result = self.executor.execute(state, candidates, _PassSelector())
         decision = Decision(state, result, candidates, generator_ms)
         return PolicyDecision(
-            result.action,
-            (perf_counter() - started) * 1000.0,
-            decision,
+            action=result.action,
+            decision_ms=(perf_counter() - started) * 1000.0,
+            rule_decision=decision,
             diagnostics=(reason,),
+            model_error=reason if is_model_error else None,
         )
 
     def decide(
@@ -200,18 +212,21 @@ class BCV1Policy:
                 "model_fallback:sequence_turn_discontinuity",
             )
         try:
-            current = _single(tensorize_rule_input(state, candidates))
+            current = tensorize_rule_input(state, candidates)
+            if current.board.shape[0] != 1:
+                raise TensorizationError("invalid_bcv1_online_batch_shape")
             belief = update_belief_grid(
                 self.belief,
-                current.board,
+                current.board[0],
                 turn_delta=0 if self.last_turn is None else 1,
                 reset=self.last_turn is None,
             )
-            candidate_logits, action_logits, value, hidden = self.model.step(
+            candidate_logits, action_logits, value, hidden = bcv1_step_batched(
+                self.model,
                 current,
-                belief,
-                self.hidden,
-                self.previous_action,
+                belief[None, ...],
+                self.hidden[None, ...],
+                self.previous_action[None, ...],
             )
             if not all(
                 bool(jnp.all(jnp.isfinite(item)))
@@ -219,7 +234,7 @@ class BCV1Policy:
             ):
                 raise TensorizationError("non_finite_model_output")
             selection = select_plan(
-                state, candidates, candidate_logits, action_logits
+                state, candidates, candidate_logits[0], action_logits[0]
             )
             result = self.executor.execute(
                 state,
@@ -233,17 +248,19 @@ class BCV1Policy:
                 generation.generator_ms,
                 started,
                 f"model_fallback:{exc}",
+                is_model_error=True,
             )
 
         self.belief = belief
-        self.hidden = hidden
+        self.hidden = hidden[0]
         self.previous_action = encode_previous_action(result.action)
         self.last_turn = state.turn
         decision = Decision(state, result, candidates, generation.generator_ms)
         return PolicyDecision(
-            result.action,
-            (perf_counter() - started) * 1000.0,
-            decision,
+            action=result.action,
+            decision_ms=(perf_counter() - started) * 1000.0,
+            rule_decision=decision,
+            requested_plan_type=selection.candidate.plan_type.value,
         )
 
 

@@ -48,6 +48,41 @@ def test_config_round_trip_is_exact_and_fingerprinted() -> None:
     assert len(config.fingerprint) == 64
 
 
+def test_run_manifest_binds_candidate_runtime_contract() -> None:
+    manifest = TOOL._run_manifest(ROOT)
+    assert manifest["candidate_runtime_contract"] == (
+        "candidate-runtime-contract-v1"
+    )
+    assert len(manifest["candidate_runtime_contract_sha256"]) == 64
+    mismatched = dict(manifest, candidate_runtime_contract_sha256="0" * 64)
+    from wrmbot.ml import resume_bcv1_training
+
+    with pytest.raises(
+        ValueError, match="candidate_runtime_contract_mismatch"
+    ):
+        resume_bcv1_training("unused", mismatched, BCV1TrainingConfig())
+
+
+def test_resume_reports_candidate_contract_mismatch_before_manifest_drift(
+    tmp_path: Path,
+) -> None:
+    manifest = TOOL._run_manifest(ROOT)
+    initialize_run(tmp_path, manifest, resume=False)
+    path = tmp_path / "run-manifest.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["candidate_runtime_contract_sha256"] = "0" * 64
+    path.write_text(
+        json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    with pytest.raises(
+        GenerationError, match="candidate_runtime_contract_mismatch"
+    ):
+        initialize_run(tmp_path, manifest, resume=True)
+
+
 @pytest.mark.parametrize(
     "mutator",
     (

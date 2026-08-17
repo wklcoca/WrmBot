@@ -286,6 +286,8 @@ def test_policy_requires_episode_and_resets_state() -> None:
     policy.begin_episode("game-a", 0)
     accepted = policy.decide(observation, 0, jax.random.PRNGKey(1))
     assert accepted.action in accepted.rule_decision.state.observable_actions
+    assert accepted.model_error is None
+    assert accepted.requested_plan_type is not None
     assert policy.last_turn == 0
     assert float(jnp.max(jnp.abs(policy.hidden))) > 0
     repeated = policy.decide(observation, 0, jax.random.PRNGKey(1))
@@ -293,6 +295,8 @@ def test_policy_requires_episode_and_resets_state() -> None:
     assert repeated.diagnostics == (
         "model_fallback:sequence_turn_discontinuity",
     )
+    assert repeated.requested_plan_type is None
+    assert repeated.model_error is None
 
     policy.begin_episode("game-b", 0)
     assert policy.last_turn is None

@@ -632,6 +632,12 @@ def run_formal_training(
         "schema": 1,
         "stopped_early": without_improvement >= config.early_stopping_patience,
         "synthetic": False,
+        "candidate_runtime_contract": run_manifest[
+            "candidate_runtime_contract"
+        ],
+        "candidate_runtime_contract_sha256": run_manifest[
+            "candidate_runtime_contract_sha256"
+        ],
     }
     (output_dir / "checkpoint-manifest.json").write_bytes(
         canonical_json_bytes(result)

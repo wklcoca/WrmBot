@@ -8,6 +8,10 @@ import json
 import jax
 
 from wrmbot.ml import BCV1Model, BCV1Policy, bcv1_parameter_sha256
+from wrmbot.rules import (
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
+)
 from wrmbot.simulator import (
     ExpanderPolicy,
     FixedRulePolicy,
@@ -32,6 +36,9 @@ def _summary(result: object) -> dict:
         "illegal_actions": result.illegal_actions,
         "no_legal_action_frames": result.no_legal_action_frames,
         "executor_fallbacks": result.executor_fallbacks,
+        "requested_passes": result.requested_passes,
+        "executed_moves": result.executed_moves,
+        "model_errors": result.model_errors,
         "termination_reasons": result.termination_reasons,
         "trajectory_sha256": result.trajectory_sha256,
     }
@@ -68,6 +75,10 @@ def run_safety_smoke(
             "parameter_sha256": bcv1_parameter_sha256(model),
         },
         "protocol": {
+            "candidate_runtime_contract": CANDIDATE_RUNTIME_CONTRACT_ID,
+            "candidate_runtime_contract_sha256": (
+                CANDIDATE_RUNTIME_CONTRACT_SHA256
+            ),
             "seed_start": seed_start,
             "seed_count": seed_count,
             "grid_dims": [6, 6],
