@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 from typing import Any, Callable, Mapping
 
 from .sequence import canonical_json_bytes
@@ -77,6 +78,19 @@ def _atomic_bytes(path: Path, value: bytes) -> None:
 
 def _atomic_json(path: Path, value: Any) -> None:
     _atomic_bytes(path, canonical_json_bytes(value))
+
+
+def _replace_directory(source: Path, destination: Path) -> None:
+    """Retry only transient Windows sharing violations during atomic publish."""
+
+    for attempt in range(21):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if attempt == 20:
+                raise GenerationError("generation_directory_replace_failed") from exc
+            time.sleep(0.05)
 
 
 def _read_canonical_json(path: Path, reason: str) -> dict[str, Any]:
@@ -216,6 +230,23 @@ def load_generation(output_dir: str | Path, generation_name: str) -> LoadedGener
         raise GenerationError("generation_hash_mismatch")
     if state.get("sequence_plan_sha256") != expected["sequence_plan_sha256"]:
         raise GenerationError("generation_state_plan_mismatch")
+    if plan.get("schema") == 2:
+        binding = state.get("generation_binding")
+        if (
+            plan.get("mode") != "train"
+            or state.get("schema") != 2
+            or not isinstance(binding, dict)
+            or manifest.get("generation_binding") != binding
+            or binding.get("dataset_lock_sha256")
+            != plan.get("dataset_lock_sha256")
+            or binding.get("sampling_protocol")
+            != plan.get("sampling_protocol")
+            or binding.get("sampling_protocol_sha256")
+            != plan.get("sampling_protocol_sha256")
+            or binding.get("train_plan_sha256")
+            != expected["sequence_plan_sha256"]
+        ):
+            raise GenerationError("generation_schema2_binding_mismatch")
     return LoadedGeneration(generation_name, root, state, plan, manifest)
 
 
@@ -360,7 +391,7 @@ def stage_plan_generation(
             raise GenerationError("plan_generation_collision")
         shutil.rmtree(temporary)
     else:
-        os.replace(temporary, destination)
+        _replace_directory(temporary, destination)
     if interrupt_after == "directory":
         raise RuntimeError("plan_generation_interrupt_after_directory")
     load_plan_generation(root, name)
@@ -428,9 +459,11 @@ def write_generation(
         raise GenerationError("invalid_sequence_plan") from exc
     if (
         not isinstance(plan_value, dict)
-        or plan_value.get("schema") != 1
+        or plan_value.get("schema") not in (1, 2)
         or sequence_plan_bytes != canonical_json_bytes(plan_value)
     ):
+        raise GenerationError("invalid_sequence_plan")
+    if plan_value.get("schema") == 2 and plan_value.get("mode") != "train":
         raise GenerationError("invalid_sequence_plan")
     sequence_plan_sha = sha256(sequence_plan_bytes).hexdigest()
     state_value = dict(state)
@@ -442,6 +475,27 @@ def write_generation(
     ):
         raise GenerationError("generation_state_binding_mismatch")
     run_value = _read_canonical_json(run_manifest, "invalid_run_manifest")
+    generation_binding = state_value.get("generation_binding")
+    if plan_value.get("schema") == 2:
+        if (
+            state_value.get("schema") != 2
+            or not isinstance(generation_binding, dict)
+            or generation_binding.get("dataset_lock_sha256")
+            != plan_value.get("dataset_lock_sha256")
+            or generation_binding.get("sampling_protocol")
+            != plan_value.get("sampling_protocol")
+            or generation_binding.get("sampling_protocol_sha256")
+            != plan_value.get("sampling_protocol_sha256")
+            or generation_binding.get("train_plan_sha256")
+            != sequence_plan_sha
+            or run_value.get("dataset_lock_sha256")
+            != plan_value.get("dataset_lock_sha256")
+            or run_value.get("sampling_protocol")
+            != plan_value.get("sampling_protocol")
+            or run_value.get("sampling_protocol_sha256")
+            != plan_value.get("sampling_protocol_sha256")
+        ):
+            raise GenerationError("generation_schema2_binding_mismatch")
     current_latest, current_best_loaded = resume_generation(root, run_value)
     if (
         (current_latest is None and epoch != 0)
@@ -480,6 +534,8 @@ def write_generation(
             "sequence_plan_sha256": _sha(temporary / "sequence-plan.json"),
             "state_sha256": _sha(temporary / "training-state.json"),
         }
+        if plan_value.get("schema") == 2:
+            content["generation_binding"] = generation_binding
         digest = sha256(canonical_json_bytes(content)).hexdigest()
         name = f"generation-{epoch:04d}-{digest[:16]}"
         content["generation"] = name
@@ -493,7 +549,7 @@ def write_generation(
                 raise GenerationError("generation_collision")
             shutil.rmtree(temporary)
         else:
-            os.replace(temporary, destination)
+            _replace_directory(temporary, destination)
         if interrupt_after == "directory":
             raise RuntimeError("generation_interrupt_after_directory")
         best = name if is_best or current_best is None else current_best
