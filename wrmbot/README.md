@@ -30,6 +30,30 @@ R0C 当前支持 version 11、13、14、15、16、18、19 的标准双人、无�
 标准 v15/v16/v18/v19 的时代授权由私有审计注册表控制，不在公开仓库复制数据结论。
 特殊 general trade、modifier、stronghold、tunnel、teams、AFK 或未知字段继续稳定隔离。
 
+## BC-v0 开局与接敌控制变量评测
+
+`tools/run_contact_relay_eval.py` 将开局与接敌后的控制策略拆开。`relay` 子命令固定同一
+地图、seed 和出生位置，交换被测侧出生位，运行“专家/BC-v0 开局”与“专家/BC-v0 继续”
+的四组组合；对手整局保持同一专家策略。默认独立运行两次，并为每局保存完整模拟器状态、
+双方迷雾观测、动作、切换事件、censoring 标记和不含耗时字段的 trajectory SHA-256。
+
+```powershell
+python tools/run_contact_relay_eval.py relay <checkpoint> wrmbot/runs/contact-t25 `
+  --manifest <checkpoint-manifest> --expert fixed-rule --switch-mode fixed_turn --switch-turn 25
+python tools/run_contact_relay_eval.py smoke wrmbot/runs/contact-smoke
+```
+
+`first_contact` 在敌军首次进入被测侧视野的同一决策帧切换；`post_contact_window` 在该回合
+后保留固定窗口。整局未见敌军时写入 `contact.censored=true`。`extract` 可从这些轨迹选择
+领地/兵力接近且敌军刚进入视野的状态，`snapshot` 再让 BC-v0 与可执行教师从完全相同的
+状态 SHA 分叉继续。C 支持 BC-v0、FixedRule、Hunter、Expander 和 BC-v1 continuation；公开仓库
+未实现 human.exe 或 zzd 的可执行 adapter，也不包含其源码或运行产物。BC-v1 从 turn 0 连续
+消费玩家可见观测，在 inactive 阶段只更新 belief/hidden，并在每次环境 step 后记录 Executor
+实际执行动作；历史断裂或模型异常均失败关闭。有状态 snapshot 只接受通过 round-trip 校验的
+`clone_state`/`restore_state` token，不用完整模拟器状态或可见历史重放伪造策略记忆。逐局契约见
+[`schemas/contact-relay-game-v1.schema.json`](schemas/contact-relay-game-v1.schema.json)，
+实验口径与验收建议见 [`docs/bcv0-contact-evaluation-protocol.md`](docs/bcv0-contact-evaluation-protocol.md)。
+
 代码中的 `VERSION_AUDIT` 是版本门控的唯一注册表：v15/v16/v18/v19 为 `current_teacher_format`，v14 为历史序列化动作时序，v11/v13 为历史规则时代但不具备教师资格。详见 [`../docs/replay-version-audit.md`](../docs/replay-version-audit.md)。
 
 线上 `CandidatePipeline` 最多输出 47 个候选（五类各 9 个，加 `PASS/FREE_ACTION`）；各生成器保留每类 16 个的离线探索上限。这样在线候选数严格低于 48，同时不丢失离线分析的候选广度。

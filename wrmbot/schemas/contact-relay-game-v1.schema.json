@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/contact-relay-game-v1.schema.json",
+  "title": "WrmBot controlled contact relay game",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "game_id",
+    "run_index",
+    "seed",
+    "focal_player",
+    "case_id",
+    "policy_ids",
+    "source_snapshot_id",
+    "history",
+    "switch",
+    "contact",
+    "trajectory_sha256",
+    "trajectory",
+    "diagnostics",
+    "outcome",
+    "capabilities"
+  ],
+  "properties": {
+    "schema": {"const": "wrmbot.contact-relay.game.v1"},
+    "game_id": {"type": "string", "minLength": 1},
+    "run_index": {"type": "integer", "minimum": 0},
+    "seed": {"type": "integer", "minimum": 0},
+    "focal_player": {"enum": [0, 1]},
+    "case_id": {"type": "string", "minLength": 1},
+    "policy_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opening", "continuation", "opponent"],
+      "properties": {
+        "opening": {"type": "string", "minLength": 1},
+        "continuation": {"type": "string", "minLength": 1},
+        "opponent": {"type": "string", "minLength": 1}
+      }
+    },
+    "source_snapshot_id": {"type": ["string", "null"]},
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy_input", "focal_continuation_stateful", "focal_continuation_observed_turns", "focal_continuation_executed_action_frames", "snapshot_restore_verified"],
+      "properties": {
+        "policy_input": {"const": "player_visible_observation_only"},
+        "focal_continuation_stateful": {"type": "boolean"},
+        "focal_continuation_observed_turns": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "focal_continuation_executed_action_frames": {"type": "integer", "minimum": 0},
+        "snapshot_restore_verified": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "boolean"}
+        }
+      }
+    },
+    "switch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "switch_turn", "contact_window", "actual_turn"],
+      "properties": {
+        "mode": {"enum": ["fixed_turn", "first_contact", "post_contact_window"]},
+        "switch_turn": {"type": "integer", "minimum": 0},
+        "contact_window": {"type": "integer", "minimum": 0},
+        "actual_turn": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first_seen_turn", "censored"],
+      "properties": {
+        "first_seen_turn": {"type": ["integer", "null"], "minimum": 0},
+        "censored": {"type": "boolean"}
+      }
+    },
+    "trajectory_sha256": {"$ref": "#/$defs/sha256"},
+    "trajectory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["initial_state", "initial_state_sha256", "frames", "final_state", "final_state_sha256"],
+      "properties": {
+        "initial_state": {"$ref": "#/$defs/state"},
+        "initial_state_sha256": {"$ref": "#/$defs/sha256"},
+        "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}},
+        "final_state": {"$ref": "#/$defs/state"},
+        "final_state_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision_frames", "illegal_actions", "model_errors", "executor_fallbacks", "requested_passes", "executed_moves"],
+      "properties": {
+        "decision_frames": {"$ref": "#/$defs/player_counts"},
+        "illegal_actions": {"$ref": "#/$defs/player_counts"},
+        "model_errors": {"$ref": "#/$defs/player_counts"},
+        "executor_fallbacks": {"$ref": "#/$defs/player_counts"},
+        "requested_passes": {"$ref": "#/$defs/player_counts"},
+        "executed_moves": {"$ref": "#/$defs/player_counts"}
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turns", "winner", "terminated", "truncated", "termination_reason"],
+      "properties": {
+        "turns": {"type": "integer", "minimum": 0},
+        "winner": {"enum": [-1, 0, 1]},
+        "terminated": {"type": "boolean"},
+        "truncated": {"type": "boolean"},
+        "termination_reason": {"enum": ["normal_win", "truncated", "illegal_action", "simulator_error"]}
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opening_expansion", "pre_contact_exploration", "first_contact_response", "disadvantage_recovery", "advantage_conversion"],
+      "properties": {
+        "opening_expansion": {"type": "object"},
+        "pre_contact_exploration": {"type": "object"},
+        "first_contact_response": {"type": "object"},
+        "disadvantage_recovery": {"type": "object"},
+        "advantage_conversion": {"type": "object"}
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "player_counts": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 0}
+      ],
+      "items": false
+    },
+    "matrix": {"type": "array", "items": {"type": "array"}},
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["armies", "ownership", "ownership_neutral", "generals", "castles", "mountains", "passable", "general_positions", "time", "winner", "pool_idx"],
+      "properties": {
+        "armies": {"$ref": "#/$defs/matrix"},
+        "ownership": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/matrix"}},
+        "ownership_neutral": {"$ref": "#/$defs/matrix"},
+        "generals": {"$ref": "#/$defs/matrix"},
+        "castles": {"$ref": "#/$defs/matrix"},
+        "mountains": {"$ref": "#/$defs/matrix"},
+        "passable": {"$ref": "#/$defs/matrix"},
+        "general_positions": {"$ref": "#/$defs/matrix"},
+        "time": {"type": "integer"},
+        "winner": {"type": "integer"},
+        "pool_idx": {"type": "integer"}
+      }
+    },
+    "action": {
+      "type": "array",
+      "prefixItems": [
+        {"enum": [0, 1]},
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 0, "maximum": 3},
+        {"enum": [0, 1]}
+      ],
+      "items": false
+    },
+    "decision": {
+      "type": "object",
+      "required": ["controller_policy_id", "active_policy_id", "relay_leg", "requested_plan_type", "model_error", "requested_pass", "executed_move", "executor_fallback", "diagnostics"],
+      "properties": {
+        "controller_policy_id": {"type": "string"},
+        "active_policy_id": {"type": "string"},
+        "relay_leg": {"type": ["string", "null"]},
+        "requested_plan_type": {"type": ["string", "null"]},
+        "model_error": {"type": ["string", "null"]},
+        "requested_pass": {"type": "boolean"},
+        "executed_move": {"type": "boolean"},
+        "executor_fallback": {"type": "boolean"},
+        "diagnostics": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn", "state", "state_sha256", "observations", "visible_enemy", "decisions", "actions", "post_state_sha256"],
+      "properties": {
+        "turn": {"type": "integer", "minimum": 0},
+        "state": {"$ref": "#/$defs/state"},
+        "state_sha256": {"$ref": "#/$defs/sha256"},
+        "observations": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "object"}},
+        "visible_enemy": {"type": "array", "prefixItems": [{"type": "boolean"}, {"type": "boolean"}], "items": false},
+        "decisions": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/decision"}},
+        "actions": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/action"}},
+        "post_state_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  }
+}
