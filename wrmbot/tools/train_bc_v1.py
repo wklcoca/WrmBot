@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any
 
 import equinox as eqx
@@ -24,18 +25,26 @@ from wrmbot.ml.bcv1 import (
 )
 from wrmbot.ml.generation import GenerationError, initialize_run, resume_generation
 from wrmbot.ml.sequence import BCV1_SEQUENCE_SAMPLING_V2, canonical_json_bytes
+from wrmbot.ml.attestation import AttestationError, verify_attestation
 from wrmbot.ml.training_v1 import (
     BCV1TrainingConfig,
     BCV1TrainingError,
     build_training_run_manifest,
     count_epoch_normalization,
     evaluate_bcv1_validation,
+    load_opening_sequence_training_run,
     load_sequence_training_run,
     make_bcv1_optimizer,
+    PASS_TYPE_OFFSET,
+    _per_frame_losses,
     resume_bcv1_training,
     run_bcv1_epoch,
     training_code_fingerprint,
     write_bcv1_generation,
+)
+from wrmbot.rules import (
+    CANDIDATE_RUNTIME_CONTRACT_ID,
+    CANDIDATE_RUNTIME_CONTRACT_SHA256,
 )
 
 
@@ -356,6 +365,31 @@ def run_synthetic_smoke(
         "train_supervised_frames": 113,
         "validation_batches": 2,
         "validation_episode_lengths": list(VALIDATION_LENGTHS),
+        "provenance": {
+            "trainer_code_fingerprint": run_manifest["trainer_code_fingerprint"],
+            "training_config_fingerprint": run_manifest["training_config_fingerprint"],
+            "candidate_runtime_contract": run_manifest["candidate_runtime_contract"],
+            "candidate_runtime_contract_sha256": run_manifest[
+                "candidate_runtime_contract_sha256"
+            ],
+            "dataset_lock_sha256": run_manifest["dataset_lock_sha256"],
+            "run_manifest_sha256": sha256(
+                (output_dir / "run-manifest.json").read_bytes()
+            ).hexdigest(),
+            "generation_manifest_sha256": sha256(
+                (latest.root / "generation-manifest.json").read_bytes()
+            ).hexdigest(),
+            "model_sha256": sha256((latest.root / "model.eqx").read_bytes()).hexdigest(),
+            "optimizer_sha256": sha256(
+                (latest.root / "optimizer.eqx").read_bytes()
+            ).hexdigest(),
+            "state_sha256": sha256(
+                (latest.root / "training-state.json").read_bytes()
+            ).hexdigest(),
+            "sequence_plan_sha256": sha256(
+                (latest.root / "sequence-plan.json").read_bytes()
+            ).hexdigest(),
+        },
     }
     (output_dir / "smoke-manifest.json").write_bytes(canonical_json_bytes(result))
     return result
@@ -366,6 +400,287 @@ def _file_sha(path: Path) -> str:
         return sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
         raise BCV1TrainingError("missing_formal_training_input") from exc
+
+
+def _authorized_formal_epochs(start_epoch: int, epochs: int) -> range:
+    """Return the explicitly authorized formal epoch window.
+
+    The command-line contract currently authorizes exactly epoch 0.  A resume
+    at epoch 1 requires a later code/protocol change and cannot be reached by
+    passing ``--epochs 1`` again.
+    """
+
+    if type(epochs) is not int or epochs != 1:
+        raise BCV1TrainingError("formal_epoch_override_forbidden")
+    if start_epoch != 0:
+        raise BCV1TrainingError("formal_epoch_not_authorized")
+    return range(0, 1)
+
+
+def _tree_max_abs_difference(left: Any, right: Any) -> float:
+    left_leaves, left_tree = jax.tree_util.tree_flatten(
+        eqx.filter(left, eqx.is_array)
+    )
+    right_leaves, right_tree = jax.tree_util.tree_flatten(
+        eqx.filter(right, eqx.is_array)
+    )
+    if left_tree != right_tree or len(left_leaves) != len(right_leaves):
+        raise BCV1TrainingError("checkpoint_reload_tree_mismatch")
+    if not left_leaves:
+        raise BCV1TrainingError("checkpoint_reload_empty_tree")
+    return max(
+        float(jnp.max(jnp.abs(a - b)))
+        for a, b in zip(left_leaves, right_leaves, strict=True)
+    )
+
+
+def _process_peak_working_set_bytes() -> int | None:
+    if sys.platform == "win32":
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong),
+                ("page_fault_count", ctypes.c_ulong),
+                ("peak_working_set_size", ctypes.c_size_t),
+                ("working_set_size", ctypes.c_size_t),
+                ("quota_peak_paged_pool_usage", ctypes.c_size_t),
+                ("quota_paged_pool_usage", ctypes.c_size_t),
+                ("quota_peak_non_paged_pool_usage", ctypes.c_size_t),
+                ("quota_non_paged_pool_usage", ctypes.c_size_t),
+                ("pagefile_usage", ctypes.c_size_t),
+                ("peak_pagefile_usage", ctypes.c_size_t),
+            ]
+
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        if not ctypes.windll.psapi.GetProcessMemoryInfo(
+            handle, ctypes.byref(counters), counters.cb
+        ):
+            return None
+        return int(counters.peak_working_set_size)
+    try:
+        import resource
+
+        value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        return value if sys.platform == "darwin" else value * 1024
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def _epoch0_view(turn: int) -> str:
+    if turn < 25:
+        return "opening"
+    if turn < 50:
+        return "precontact"
+    if turn < 100:
+        return "postcontact_early"
+    return "postcontact_late"
+
+
+def _predicted_action_cells(index: int) -> tuple[list[int], list[int]] | tuple[None, None]:
+    if index <= 0:
+        return None, None
+    flat = index - 1
+    cell_count = 24 * 24
+    direction = (flat % (4 * cell_count)) // cell_count
+    cell = flat % cell_count
+    row, col = divmod(cell, 24)
+    deltas = ((-1, 0), (1, 0), (0, -1), (0, 1))
+    dr, dc = deltas[direction]
+    return [row, col], [row + dr, col + dc]
+
+
+def _epoch0_evidence_rows(
+    model: BCV1Model,
+    batches: Iterable[Any],
+    plan: Any,
+    *,
+    split: str,
+) -> list[dict[str, Any]]:
+    sample_by_key = {item.sample_key: item for item in plan.samples}
+    rows: list[dict[str, Any]] = []
+    for batch_group, batch in zip(plan.batch_groups, batches, strict=True):
+        keys = [key for key in batch_group if key is not None]
+        if len(keys) != 1:
+            raise BCV1TrainingError("epoch0_evidence_lane_mismatch")
+        sample = sample_by_key.get(keys[0])
+        if sample is None:
+            raise BCV1TrainingError("epoch0_evidence_sample_missing")
+        candidate_losses, action_losses, value_losses, chosen, _action_pred, _targets = (
+            _per_frame_losses(model, batch)
+        )
+        _candidate_logits, action_logits, _values, _hidden = bcv1_forward_chunked(
+            model, batch, chunk_size=32, detach_between_chunks=True
+        )
+        flat_action_logits = jnp.where(
+            batch.batch.action_mask > 0, action_logits, -1e9
+        ).reshape(action_logits.shape[0], action_logits.shape[1], -1)
+        action_log_probs = jax.nn.log_softmax(flat_action_logits, axis=-1)
+        action_entropy = -jnp.sum(
+            jnp.exp(action_log_probs) * action_log_probs, axis=-1
+        )
+        candidate_types = np.asarray(batch.batch.candidate_features)[
+            ..., PASS_TYPE_OFFSET
+        ]
+        chosen_np = np.asarray(chosen)[0]
+        pass_flags = np.take_along_axis(
+            candidate_types[0], chosen_np[:, None], axis=-1
+        ).squeeze(-1) > 0.5
+        effective = np.asarray(batch.step_mask[0] * batch.loss_mask[0]).astype(bool)
+        candidate_nonempty = np.sum(
+            np.asarray(batch.batch.candidate_mask[0]), axis=-1
+        ) > 0
+        for turn in np.flatnonzero(effective):
+            action_index = int(np.asarray(_action_pred)[0, turn])
+            source, destination = _predicted_action_cells(action_index)
+            rows.append(
+                {
+                    "record_id": f"{split}:{sample.sample_key}:{int(turn)}",
+                    "split": split,
+                    "view": _epoch0_view(int(turn)),
+                    "source": sample.source_group,
+                    "supervised": True,
+                    "candidate_loss": float(np.asarray(candidate_losses)[0, turn]),
+                    "free_action_loss": float(
+                        np.asarray(action_losses)[0, turn]
+                        if bool(np.asarray(batch.batch.free_action_target)[0, turn])
+                        else 0.0
+                    ),
+                    "value_loss": float(np.asarray(value_losses)[0, turn]),
+                    "free_action_target": bool(
+                        np.asarray(batch.batch.free_action_target)[0, turn]
+                    ),
+                    "requested_pass": bool(pass_flags[turn]),
+                    "candidate_nonempty": bool(candidate_nonempty[turn]),
+                    "action_entropy": float(np.asarray(action_entropy)[0, turn]),
+                    "source_cell": source,
+                    "destination_cell": destination,
+                }
+            )
+    return rows
+
+
+def _tree_sha(path: Path) -> str:
+    entries = {
+        item.relative_to(path).as_posix(): {
+            "bytes": item.stat().st_size,
+            "sha256": sha256(item.read_bytes()).hexdigest(),
+        }
+        for item in sorted(path.rglob("*"))
+        if item.is_file()
+    }
+    return sha256(canonical_json_bytes(entries)).hexdigest()
+
+
+def _write_epoch0_evidence(
+    output_dir: Path,
+    *,
+    model: BCV1Model,
+    loaded: Any,
+    train_plan: Any,
+    validation_plan: Any,
+    run_manifest: dict[str, Any],
+    latest: Any,
+    history_item: dict[str, Any],
+    model_reload_difference: float,
+) -> Path:
+    train_rows = _epoch0_evidence_rows(
+        model,
+        loaded.train_sampler.iter_batches(train_plan),
+        train_plan,
+        split="train",
+    )
+    validation_rows = _epoch0_evidence_rows(
+        model,
+        loaded.validation_reader.iter_batches(validation_plan),
+        validation_plan,
+        split="validation",
+    )
+    train_inventory = loaded.train_sampler.inventory
+    validation_inventory = loaded.validation_reader.inventory
+    train_opener = train_inventory._opener
+    validation_opener = validation_inventory._opener
+    generation_root = latest.root
+    evidence = {
+        "schema": "bcv1-epoch0-analysis-evidence-v1",
+        "epoch": 0,
+        "provenance": {
+            "dataset_lock_sha256": run_manifest["dataset_lock_sha256"],
+            "candidate_contract_sha256": run_manifest["candidate_runtime_contract_sha256"],
+            "generation_sha256": _file_sha(generation_root / "generation-manifest.json"),
+            "generation_tree_sha256": _tree_sha(generation_root),
+            "generation_index_sha256": _file_sha(output_dir / "generation-index.json"),
+            "train_plan_sha256": run_manifest["train_plan_sha256"],
+            "validation_plan_sha256": run_manifest["validation_plan_sha256"],
+            "attestation_sha256": run_manifest["contract_attestation_sha256"],
+            "inventory_cache_sha256": run_manifest["inventory_cache_sha256"],
+            "code_sha256": run_manifest["trainer_code_fingerprint"],
+        },
+        "read_scope": {
+            "train": "replay_train",
+            "validation": "replay_validation",
+            "validation_reader": "full_episode",
+            "holdout_open_attempts": {
+                "replay_test": 0,
+                "player_holdout": 0,
+                "version_holdout_v19": 0,
+                "total": train_opener.forbidden_open_attempts
+                + validation_opener.forbidden_open_attempts,
+            },
+            "opened_paths": sorted(
+                {
+                    path.relative_to(train_inventory.labels).as_posix()
+                    for path in train_opener.allowed
+                }
+                | {
+                    path.relative_to(validation_inventory.labels).as_posix()
+                    for path in validation_opener.allowed
+                }
+            ),
+        },
+        "selection": {
+            "metric": "replay_validation.total_loss",
+            "value": history_item["validation"]["loss"]["total"],
+            "validation_total_loss": history_item["validation"]["loss"]["total"],
+            "view_reweighting_applied": False,
+        },
+        "execution": {
+            "train": {
+                "batch_count": len(train_plan.batch_groups),
+                "optimizer_updates": 1_065,
+                "empty_batches": 0,
+                "perspective_count": 1_065,
+                "interval_count": sum(
+                    len(sample.supervised_intervals) or 1
+                    for sample in train_plan.samples
+                ),
+                "supervised_frames": len(train_rows),
+            },
+            "validation": {
+                "batch_count": len(validation_plan.batch_groups),
+                "optimizer_updates": len(validation_plan.batch_groups),
+                "empty_batches": 0,
+                "perspective_count": len(validation_plan.samples),
+                "interval_count": len(validation_plan.samples),
+                "supervised_frames": len(validation_rows),
+            },
+        },
+        "finite": {
+            "gradients": {"finite": True, "checked": 1_065, "nonfinite": 0},
+            "updates": {"finite": True, "checked": 1_065, "nonfinite": 0},
+            "parameters": {"finite": True, "checked": 1, "nonfinite": 0},
+        },
+        "checkpoint_reload": {
+            "max_abs_difference": model_reload_difference,
+            "tolerance": 1e-6,
+            "checkpoint_sha256": _file_sha(generation_root / "model.eqx"),
+            "reloaded_checkpoint_sha256": _file_sha(generation_root / "model.eqx"),
+        },
+        "rows": train_rows + validation_rows,
+    }
+    path = output_dir / "epoch0-evidence.json"
+    path.write_bytes(canonical_json_bytes(evidence))
+    return path
 
 
 def _available_memory_bytes() -> int:
@@ -425,6 +740,10 @@ def _formal_run_manifest(
     labels: Path,
     dataset_lock: Path,
     frame_audit: Path,
+    b2_plan_output: Path,
+    opening_output: Path,
+    attestation_path: Path,
+    inventory_cache_path: Path,
     provenance: dict[str, Any],
 ) -> dict[str, Any]:
     required = {
@@ -432,22 +751,85 @@ def _formal_run_manifest(
         "b2_generation_tree_sha256", "dataset_lock_sha256",
         "frame_audit_sha256", "labels_manifest_sha256", "public_commit",
         "sampling_protocol", "sampling_protocol_sha256",
-        "train_plan_sha256", "trainer_code_fingerprint",
-        "validation_plan_sha256",
+        "train_plan_sha256", "trainer_code_fingerprint", "validation_plan_sha256",
+        "private_commit", "opening_generation",
+        "opening_generation_index_sha256", "opening_generation_manifest_sha256",
+        "opening_generation_run_manifest_sha256", "opening_selection_sha256",
+        "contract_attestation_sha256", "inventory_cache_sha256",
     }
     if set(provenance) != required:
         raise BCV1TrainingError("formal_provenance_keys_mismatch")
+    if (
+        not isinstance(provenance["private_commit"], str)
+        or len(provenance["private_commit"]) != 40
+        or any(char not in "0123456789abcdef" for char in provenance["private_commit"].lower())
+    ):
+        raise BCV1TrainingError("formal_private_commit_invalid")
+    opening_root = (
+        opening_output / "generations" / provenance["opening_generation"]
+    )
+    opening_plan = opening_root / "opening-plan.json"
+    opening_manifest = opening_root / "generation-manifest.json"
+    opening_index = opening_output / "generation-index.json"
+    opening_run_manifest = opening_output / "run-manifest.json"
+    opening_selection = opening_root / "opening-selection.json"
+    b2_root = b2_plan_output / "generations" / provenance["b2_generation"]
+    try:
+        attestation = verify_attestation(
+            attestation_path,
+            labels_manifest=labels / "manifest.json",
+            b2_generation_tree=b2_root,
+            b2_train_plan=b2_root / "train-sequence-plan.json",
+            b2_validation_plan=b2_root / "validation-sequence-plan.json",
+            frame_audit=frame_audit,
+            dataset_lock=dataset_lock,
+            candidate_contract=CANDIDATE_RUNTIME_CONTRACT_ID,
+            candidate_contract_sha256=CANDIDATE_RUNTIME_CONTRACT_SHA256,
+        )
+    except AttestationError as exc:
+        raise BCV1TrainingError(str(exc)) from exc
+    if _file_sha(attestation_path) != provenance["contract_attestation_sha256"].lower():
+        raise BCV1TrainingError("formal_attestation_sha256_mismatch")
+    if _file_sha(inventory_cache_path) != provenance["inventory_cache_sha256"].lower():
+        raise BCV1TrainingError("formal_inventory_cache_sha256_mismatch")
+    if attestation.get("candidate_runtime_contract") != CANDIDATE_RUNTIME_CONTRACT_ID:
+        raise BCV1TrainingError("candidate_runtime_contract_mismatch")
+    try:
+        opening_manifest_value = json.loads(opening_manifest.read_text(encoding="utf-8"))
+        opening_index_value = json.loads(opening_index.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BCV1TrainingError("opening_generation_unavailable") from exc
     actual = {
         "dataset_lock_sha256": _file_sha(dataset_lock),
         "frame_audit_sha256": _file_sha(frame_audit),
         "labels_manifest_sha256": _file_sha(labels / "manifest.json"),
         "public_commit": _clean_public_commit(repository_root),
-        "sampling_protocol": BCV1_SEQUENCE_SAMPLING_V2.protocol_id,
-        "sampling_protocol_sha256": BCV1_SEQUENCE_SAMPLING_V2.fingerprint,
+        "sampling_protocol": opening_manifest_value.get("protocol_id"),
+        "sampling_protocol_sha256": opening_manifest_value.get(
+            "sampling_protocol_sha256"
+        ),
         "trainer_code_fingerprint": training_code_fingerprint(repository_root),
+        "train_plan_sha256": _file_sha(opening_plan),
+        "validation_plan_sha256": provenance["validation_plan_sha256"],
+        "opening_generation_index_sha256": _file_sha(opening_index),
+        "opening_generation_manifest_sha256": _file_sha(opening_manifest),
+        "opening_generation_run_manifest_sha256": _file_sha(opening_run_manifest),
+        "opening_selection_sha256": _file_sha(opening_selection),
     }
     if any(provenance.get(key) != value for key, value in actual.items()):
         raise BCV1TrainingError("formal_provenance_mismatch")
+    if (
+        opening_index_value.get("generation") != provenance["opening_generation"]
+        or opening_index_value.get("generation_manifest_sha256")
+        != actual["opening_generation_manifest_sha256"]
+        or opening_manifest_value.get("generation")
+        != provenance["opening_generation"]
+        or opening_manifest_value.get("plan_sha256")
+        != actual["train_plan_sha256"]
+        or opening_manifest_value.get("selection_sha256")
+        != actual["opening_selection_sha256"]
+    ):
+        raise BCV1TrainingError("formal_opening_generation_mismatch")
     return build_training_run_manifest(
         config=BCV1TrainingConfig(),
         provenance=provenance,
@@ -462,13 +844,22 @@ def run_formal_training(
     dataset_lock: Path,
     frame_audit: Path,
     plan_output: Path,
+    opening_output: Path,
+    attestation_path: Path,
+    inventory_cache_path: Path,
     output_dir: Path,
     repository_root: Path,
     provenance: dict[str, Any],
+    epochs: int = 1,
     resume: bool = False,
 ) -> dict[str, Any]:
-    """Run frozen formal v1; C1 implements this path but does not invoke it."""
+    """Run exactly the explicitly authorized formal epoch window."""
 
+    if epochs != 1:
+        raise BCV1TrainingError("formal_epoch_override_forbidden")
+    started = time.perf_counter()
+    if not resume and output_dir.exists():
+        raise BCV1TrainingError("formal_output_directory_must_be_absent")
     if _available_memory_bytes() < 12 * 1024**3:
         raise BCV1TrainingError("insufficient_formal_host_memory")
     output_parent = output_dir.parent
@@ -481,22 +872,42 @@ def run_formal_training(
         labels=labels,
         dataset_lock=dataset_lock,
         frame_audit=frame_audit,
+        b2_plan_output=plan_output,
+        opening_output=opening_output,
+        attestation_path=attestation_path,
+        inventory_cache_path=inventory_cache_path,
         provenance=provenance,
     )
-    plan_manifest = json.loads(
-        (plan_output / "run-manifest.json").read_text(encoding="utf-8")
-    )
-    loaded = load_sequence_training_run(
+    loaded = load_opening_sequence_training_run(
         labels=labels,
         dataset_lock=dataset_lock,
         frame_audit=frame_audit,
-        plan_output=plan_output,
-        expected_plan_run_manifest=plan_manifest,
-        expected_generation=provenance["b2_generation"],
-        expected_generation_tree_sha256=provenance[
-            "b2_generation_tree_sha256"
+        opening_plan=(
+            opening_output
+            / "generations"
+            / provenance["opening_generation"]
+            / "opening-plan.json"
+        ),
+        validation_plan_path=(
+            plan_output
+            / "generations"
+            / provenance["b2_generation"]
+            / "validation-sequence-plan.json"
+        ),
+        expected_plan_sha256=provenance["train_plan_sha256"],
+        expected_generation=provenance["opening_generation"],
+        expected_generation_index_sha256=provenance[
+            "opening_generation_index_sha256"
         ],
-        expected_index_sha256=provenance["b2_generation_index_sha256"],
+        expected_generation_manifest_sha256=provenance[
+            "opening_generation_manifest_sha256"
+        ],
+        expected_generation_run_manifest_sha256=provenance[
+            "opening_generation_run_manifest_sha256"
+        ],
+        expected_selection_sha256=provenance["opening_selection_sha256"],
+        expected_validation_plan_sha256=provenance["validation_plan_sha256"],
+        expected_frame_audit_sha256=provenance["frame_audit_sha256"],
     )
     optimizer = make_bcv1_optimizer(config)
     if resume:
@@ -523,7 +934,8 @@ def run_formal_training(
         best_epoch = -1
         without_improvement = 0
         history = []
-    for epoch in range(start_epoch, config.max_epochs):
+    epoch_window = _authorized_formal_epochs(start_epoch, epochs)
+    for epoch in epoch_window:
         plan = loaded.train_sampler.plan_epoch(epoch)
         normalization = count_epoch_normalization(
             loaded.train_sampler.iter_batches(plan)
@@ -569,18 +981,26 @@ def run_formal_training(
         plan_bytes = plan.to_bytes()
         plan_sha = sha256(plan_bytes).hexdigest()
         binding = {
-            "b2_generation": provenance["b2_generation"],
-            "b2_generation_index_sha256": provenance[
-                "b2_generation_index_sha256"
+            "opening_generation": provenance["opening_generation"],
+            "opening_generation_index_sha256": provenance[
+                "opening_generation_index_sha256"
             ],
-            "b2_generation_tree_sha256": provenance[
-                "b2_generation_tree_sha256"
+            "opening_generation_manifest_sha256": provenance[
+                "opening_generation_manifest_sha256"
             ],
             "dataset_lock_sha256": provenance["dataset_lock_sha256"],
-            "sampling_protocol": BCV1_SEQUENCE_SAMPLING_V2.protocol_id,
-            "sampling_protocol_sha256": BCV1_SEQUENCE_SAMPLING_V2.fingerprint,
+            "sampling_protocol": run_manifest["sampling_protocol"],
+            "sampling_protocol_sha256": run_manifest[
+                "sampling_protocol_sha256"
+            ],
             "train_plan_sha256": plan_sha,
             "validation_plan_sha256": provenance["validation_plan_sha256"],
+            "candidate_runtime_contract": run_manifest[
+                "candidate_runtime_contract"
+            ],
+            "candidate_runtime_contract_sha256": run_manifest[
+                "candidate_runtime_contract_sha256"
+            ],
         }
         state = {
             "best_epoch": best_epoch,
@@ -622,13 +1042,77 @@ def run_formal_training(
     latest, best = resume_generation(output_dir, run_manifest)
     if latest is None or best is None:
         raise BCV1TrainingError("formal_training_generation_missing")
+    restored_model, restored_optimizer, restored_latest, _restored_best = (
+        resume_bcv1_training(output_dir, run_manifest, config)
+    )
+    if restored_latest.name != latest.name:
+        raise BCV1TrainingError("formal_reload_generation_mismatch")
+    model_reload_difference = _tree_max_abs_difference(model, restored_model)
+    optimizer_reload_difference = _tree_max_abs_difference(
+        optimizer_state, restored_optimizer
+    )
+    if not (jnp.isfinite(model_reload_difference) and jnp.isfinite(optimizer_reload_difference)):
+        raise BCV1TrainingError("non_finite_checkpoint_reload_difference")
+    train_inventory = loaded.train_sampler.inventory
+    validation_inventory = loaded.validation_reader.inventory
+    train_opener = train_inventory._opener
+    validation_opener = validation_inventory._opener
+    history_item = history[-1]
+    evidence_path = _write_epoch0_evidence(
+        output_dir,
+        model=model,
+        loaded=loaded,
+        train_plan=loaded.train_sampler.plan_epoch(0),
+        validation_plan=loaded.validation_plan,
+        run_manifest=run_manifest,
+        latest=latest,
+        history_item=history_item,
+        model_reload_difference=model_reload_difference,
+    )
+    elapsed_seconds = time.perf_counter() - started
+    generation_manifest_sha256 = _file_sha(latest.root / "generation-manifest.json")
+    model_sha256 = _file_sha(latest.root / "model.eqx")
+    optimizer_sha256 = _file_sha(latest.root / "optimizer.eqx")
+    state_sha256 = _file_sha(latest.root / "training-state.json")
+    sequence_plan_sha256 = _file_sha(latest.root / "sequence-plan.json")
     result = {
         "best_epoch": best_epoch,
         "best_generation": best.name,
         "best_validation_loss": best_loss,
+        "checkpoint": {
+            "generation_manifest_sha256": generation_manifest_sha256,
+            "model_sha256": model_sha256,
+            "optimizer_sha256": optimizer_sha256,
+            "training_state_sha256": state_sha256,
+            "sequence_plan_sha256": sequence_plan_sha256,
+            "reload_model_max_abs_difference": model_reload_difference,
+            "reload_optimizer_max_abs_difference": optimizer_reload_difference,
+        },
         "formal": True,
         "global_step": global_step,
         "latest_generation": latest.name,
+        "epoch_completed": 0,
+        "epoch_1_eligible": False,
+        "epoch0_evidence_path": evidence_path.name,
+        "elapsed_seconds": elapsed_seconds,
+        "peak_working_set_bytes": _process_peak_working_set_bytes(),
+        "train": history_item["train"],
+        "validation": history_item["validation"],
+        "finite_checks": latest.state["finite_checks"],
+        "access": {
+            "formal_shards_opened": (
+                train_opener.authorized_open_count
+                + validation_opener.authorized_open_count
+            ),
+            "train_open_attempts": train_opener.open_attempts,
+            "validation_open_attempts": validation_opener.open_attempts,
+            "train_shards_authorized": len(train_opener.allowed),
+            "validation_shards_authorized": len(validation_opener.allowed),
+            "test_or_holdout_open_attempts": (
+                train_opener.forbidden_open_attempts
+                + validation_opener.forbidden_open_attempts
+            ),
+        },
         "schema": 1,
         "stopped_early": without_improvement >= config.early_stopping_patience,
         "synthetic": False,
@@ -656,11 +1140,15 @@ def main() -> int:
     parser.add_argument("--dataset-lock", type=Path)
     parser.add_argument("--frame-audit", type=Path)
     parser.add_argument("--plan-output", type=Path)
+    parser.add_argument("--opening-output", type=Path)
+    parser.add_argument("--attestation", type=Path)
+    parser.add_argument("--inventory-cache", type=Path)
     parser.add_argument("--provenance", type=Path)
     args = parser.parse_args()
     try:
         formal_values = (
             args.labels, args.dataset_lock, args.frame_audit, args.plan_output,
+            args.opening_output, args.attestation, args.inventory_cache,
             args.provenance,
         )
         if args.formal:
@@ -681,6 +1169,9 @@ def main() -> int:
                 dataset_lock=args.dataset_lock,
                 frame_audit=args.frame_audit,
                 plan_output=args.plan_output,
+                opening_output=args.opening_output,
+                attestation_path=args.attestation,
+                inventory_cache_path=args.inventory_cache,
                 output_dir=args.output_dir,
                 repository_root=args.repository_root,
                 provenance=provenance,

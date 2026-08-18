@@ -63,6 +63,14 @@ def test_run_manifest_binds_candidate_runtime_contract() -> None:
         resume_bcv1_training("unused", mismatched, BCV1TrainingConfig())
 
 
+def test_formal_epoch_window_cannot_enter_epoch_one() -> None:
+    assert list(TOOL._authorized_formal_epochs(0, 1)) == [0]
+    with pytest.raises(BCV1TrainingError, match="formal_epoch_override_forbidden"):
+        TOOL._authorized_formal_epochs(0, 2)
+    with pytest.raises(BCV1TrainingError, match="formal_epoch_not_authorized"):
+        TOOL._authorized_formal_epochs(1, 1)
+
+
 def test_resume_reports_candidate_contract_mismatch_before_manifest_drift(
     tmp_path: Path,
 ) -> None:

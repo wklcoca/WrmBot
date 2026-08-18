@@ -281,6 +281,7 @@ def build_bcv1_sequence(
     target_start: int = 0,
     target_stop: int | None = None,
     excluded_indices: frozenset[int] = frozenset(),
+    supervised_intervals: tuple[tuple[int, int], ...] | None = None,
 ) -> BCV1Sequence:
     """Build one causal sequence, retaining turn-zero burn-in."""
 
@@ -298,6 +299,31 @@ def build_bcv1_sequence(
         for index in excluded_indices
     ):
         raise TensorizationError("invalid_sequence_exclusions")
+    if supervised_intervals is not None:
+        previous_stop = -1
+        for interval in supervised_intervals:
+            if (
+                not isinstance(interval, tuple)
+                or len(interval) != 2
+                or type(interval[0]) is not int
+                or type(interval[1]) is not int
+                or not 0 <= interval[0] < interval[1] <= target_stop
+                or interval[0] < previous_stop
+            ):
+                raise TensorizationError("invalid_supervised_intervals")
+            previous_stop = interval[1]
+        selected = frozenset(
+            index
+            for start, stop in supervised_intervals
+            for index in range(start, stop)
+        )
+        if selected & excluded_indices:
+            raise TensorizationError("supervised_interval_contains_excluded_frame")
+    else:
+        selected = frozenset(
+            index for index in range(target_start, target_stop)
+            if index not in excluded_indices
+        )
 
     first = values[0]
     key = (
@@ -364,8 +390,8 @@ def build_bcv1_sequence(
 
     length = len(batches)
     loss_mask = np.zeros((length,), dtype=np.float32)
-    for index in range(target_start, length):
-        if index not in excluded_indices:
+    for index in selected:
+        if index < length and index not in excluded_indices:
             loss_mask[index] = 1.0
     episode_start = np.zeros((length,), dtype=np.float32)
     episode_start[0] = 1.0

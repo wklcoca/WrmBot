@@ -33,6 +33,7 @@ from .bcv1 import (
 
 SEQUENCE_PLAN_SCHEMA = 1
 SEQUENCE_PLAN_SCHEMA_V2 = 2
+OPENING_PLAN_SCHEMA = "bcv1-opening-multi-interval-plan-v1"
 SEQUENCE_SAMPLE_SCHEMA = "bcv1-sequence-sample-v1"
 SEQUENCE_SAMPLE_SCHEMA_V2 = "bcv1-sequence-sample-v2"
 SEQUENCE_RNG_SCHEMA = "sha256-counter-v1"
@@ -95,6 +96,20 @@ BCV1_SEQUENCE_SAMPLING_V2 = SequenceSamplingProtocol(
     protocol_id="bcv1-sequence-sampling-v2",
     samples_per_epoch=85_440,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningSamplingProtocol:
+    """Protocol metadata supplied by the immutable opening generation."""
+
+    protocol_id: str
+    fingerprint: str
+    samples_per_epoch: int = 85_440
+    plan_schema: int = SEQUENCE_PLAN_SCHEMA_V2
+
+    def __post_init__(self) -> None:
+        if not self.protocol_id or len(self.fingerprint) != 64:
+            raise ValueError("invalid_opening_sampling_protocol")
 
 
 def _sha_file(path: Path, reason: str) -> str:
@@ -232,13 +247,14 @@ class SequenceSample:
     supervised_turns_sha256: str
     history_only_frames: int
     source_group: str
+    supervised_intervals: tuple[tuple[int, int], ...] = ()
 
     @property
     def physical_frames(self) -> int:
         return self.target_stop_turn
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "history_only_frames": self.history_only_frames,
             "perspective": list(self.perspective_key),
             "sample_key": self.sample_key,
@@ -249,6 +265,19 @@ class SequenceSample:
             "target_stop_turn": self.target_stop_turn,
             "turn_zero": 0,
         }
+        if self.supervised_intervals:
+            result["supervised_intervals"] = [
+                {"start_turn": start, "stop_turn_exclusive": stop}
+                for start, stop in self.supervised_intervals
+            ]
+            result["interval_union_sha256"] = sha256(
+                canonical_json_bytes([
+                    index
+                    for start, stop in self.supervised_intervals
+                    for index in range(start, stop)
+                ])
+            ).hexdigest()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,13 +407,20 @@ class _RestrictedShardOpener:
     def __init__(self, root: Path, allowed: Iterable[Path]) -> None:
         self.root = root.resolve()
         self.allowed = frozenset(path.resolve() for path in allowed)
+        self.open_attempts = 0
+        self.authorized_open_count = 0
+        self.forbidden_open_attempts = 0
 
     def open(self, relative: str):
+        self.open_attempts += 1
         path = (self.root / relative).resolve()
         if path not in self.allowed or self.root not in path.parents:
+            self.forbidden_open_attempts += 1
             raise DatasetLockError("sequence_shard_not_authorized")
         try:
-            return gzip.open(path, "rt", encoding="utf-8", newline="")
+            handle = gzip.open(path, "rt", encoding="utf-8", newline="")
+            self.authorized_open_count += 1
+            return handle
         except OSError as exc:
             raise DatasetLockError("missing_label_shard") from exc
 
@@ -588,6 +624,18 @@ class _SequenceInventory:
             raise DatasetLockError("sequence_plan_unknown_perspective")
         if not (0 <= sample.target_start_turn < sample.target_stop_turn <= perspective.physical_frames):
             raise DatasetLockError("sequence_plan_target_out_of_range")
+        intervals = sample.supervised_intervals or (
+            (sample.target_start_turn, sample.target_stop_turn),
+        )
+        previous_stop = -1
+        for start, stop in intervals:
+            if (
+                type(start) is not int or type(stop) is not int
+                or not 0 <= start < stop <= sample.target_stop_turn
+                or start < previous_stop
+            ):
+                raise DatasetLockError("invalid_sequence_supervised_intervals")
+            previous_stop = stop
         records: list[dict[str, Any]] = []
         with self._opener.open(perspective.shard) as handle:
             for frame_index, line in enumerate(handle):
@@ -612,11 +660,12 @@ class _SequenceInventory:
                 target_start=sample.target_start_turn,
                 target_stop=sample.target_stop_turn,
                 excluded_indices=excluded,
+                supervised_intervals=intervals if sample.supervised_intervals else None,
             )
         except TensorizationError as exc:
             raise DatasetLockError(f"invalid_sequence_tensorization:{exc}") from exc
         supervised = [
-            index for index in range(sample.target_start_turn, sample.target_stop_turn)
+            index for start, stop in intervals for index in range(start, stop)
             if index not in excluded
         ]
         if len(supervised) != sample.supervised_frames:
@@ -688,6 +737,7 @@ class SequenceTrainingSampler:
         batch_size: int = 4,
         expected_frame_audit_sha256: str,
         sampling_protocol: SequenceSamplingProtocol | None = None,
+        sampler_fingerprint_override: str | None = None,
     ) -> None:
         if type(seed) is not int or seed < 0:
             raise ValueError("seed must be a non-negative integer")
@@ -714,9 +764,18 @@ class SequenceTrainingSampler:
         )
         self.lock = self.inventory.lock
         self.sampling_protocol = sampling_protocol or _legacy_sampling_protocol(self.lock)
-        self.sampler_fingerprint = _sha_file(
-            Path(__file__), "missing_sequence_sampler_source"
-        )
+        if sampler_fingerprint_override is not None:
+            if (
+                not isinstance(sampler_fingerprint_override, str)
+                or len(sampler_fingerprint_override) != 64
+                or any(char not in "0123456789abcdef" for char in sampler_fingerprint_override)
+            ):
+                raise DatasetLockError("invalid_sampler_fingerprint_override")
+            self.sampler_fingerprint = sampler_fingerprint_override
+        else:
+            self.sampler_fingerprint = _sha_file(
+                Path(__file__), "missing_sequence_sampler_source"
+            )
 
     def plan_epoch(self, epoch: int) -> SequencePlan:
         if type(epoch) is not int or epoch < 0:
@@ -811,6 +870,175 @@ class SequenceTrainingSampler:
             )
 
 
+class OpeningSequenceTrainingSampler:
+    """Read-only adapter for the immutable multi-interval opening plan.
+
+    The opening plan is not regenerated here.  Its perspective records are
+    translated into normal ``SequenceSample`` values so one perspective still
+    means one optimizer update while the physical replay is replayed from
+    turn zero.
+    """
+
+    def __init__(
+        self,
+        labels: str | Path,
+        dataset_lock_path: str | Path,
+        frame_audit_path: str | Path,
+        opening_plan_path: str | Path,
+        *,
+        expected_frame_audit_sha256: str,
+        expected_candidate_contract: str,
+        expected_candidate_contract_sha256: str,
+        batch_size: int = 1,
+    ) -> None:
+        if type(batch_size) is not int or batch_size != 1:
+            raise ValueError("opening_sampler_requires_lane_one")
+        try:
+            raw = Path(opening_plan_path).read_bytes()
+            value = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise DatasetLockError("invalid_opening_plan") from exc
+        if not isinstance(value, Mapping) or raw != canonical_json_bytes(value):
+            raise DatasetLockError("invalid_opening_plan")
+        if value.get("schema") != OPENING_PLAN_SCHEMA:
+            raise DatasetLockError("opening_plan_schema_mismatch")
+        if value.get("dataset_lock_sha256") != _sha_file(
+            Path(dataset_lock_path), "invalid_dataset_lock_file"
+        ):
+            raise DatasetLockError("opening_plan_dataset_lock_mismatch")
+        if value.get("candidate_runtime_contract_sha256") != expected_candidate_contract_sha256:
+            raise DatasetLockError("candidate_runtime_contract_mismatch")
+        if not isinstance(value.get("candidate_runtime_contract_sha256"), str):
+            raise DatasetLockError("candidate_runtime_contract_mismatch")
+        if value.get("optimizer_updates") != 1_065 or value.get("perspectives") != 1_065:
+            raise DatasetLockError("opening_optimizer_update_count_mismatch")
+        if value.get("supervised_frames") != 85_440:
+            raise DatasetLockError("opening_supervised_frame_count_mismatch")
+        if value.get("validation_supervised_frames") != 53_935:
+            raise DatasetLockError("opening_validation_count_mismatch")
+        self.seed = int(value.get("seed", 0))
+        self.batch_size = batch_size
+        self.sampling_protocol = OpeningSamplingProtocol(
+            protocol_id=value.get("protocol_id"),
+            fingerprint=value.get("sampling_protocol_sha256"),
+        )
+        if value.get("candidate_runtime_contract") not in (None, expected_candidate_contract):
+            raise DatasetLockError("candidate_runtime_contract_mismatch")
+        self.inventory = _SequenceInventory(
+            labels, dataset_lock_path, frame_audit_path,
+            evaluation_slice=REPLAY_TRAIN,
+            expected_frame_audit_sha256=expected_frame_audit_sha256,
+            samples_per_epoch=85_440,
+        )
+        self.lock = self.inventory.lock
+        self.plan_value = value
+        self.sampler_fingerprint = _sha_file(Path(__file__), "missing_sequence_sampler_source")
+
+        by_key = self.inventory.by_key
+        samples: list[SequenceSample] = []
+        update_ids: set[str] = set()
+        perspective_keys: set[tuple[str, int, str]] = set()
+        for item in value.get("perspective_plans", []):
+            key_value = item.get("perspective_key")
+            if not isinstance(key_value, list) or len(key_value) != 3:
+                raise DatasetLockError("invalid_opening_perspective_key")
+            key = (key_value[0], key_value[1], key_value[2])
+            if key in perspective_keys:
+                raise DatasetLockError("opening_duplicate_perspective")
+            perspective_keys.add(key)
+            perspective = by_key.get(key)
+            if perspective is None:
+                raise DatasetLockError("opening_plan_unknown_perspective")
+            intervals_value = item.get("supervised_intervals")
+            if not isinstance(intervals_value, list) or not intervals_value:
+                raise DatasetLockError("invalid_opening_intervals")
+            intervals: list[tuple[int, int]] = []
+            previous_stop = -1
+            for interval in intervals_value:
+                if not isinstance(interval, Mapping):
+                    raise DatasetLockError("invalid_opening_intervals")
+                start = interval.get("start_turn")
+                stop = interval.get("stop_turn_exclusive")
+                if (
+                    type(start) is not int or type(stop) is not int
+                    or not 0 <= start < stop <= perspective.physical_frames
+                    or start < previous_stop
+                ):
+                    raise DatasetLockError("invalid_opening_intervals")
+                intervals.append((start, stop))
+                previous_stop = stop
+            selected = [index for start, stop in intervals for index in range(start, stop)]
+            excluded = set(perspective.history_only_indices)
+            if excluded.intersection(selected):
+                raise DatasetLockError("opening_interval_hits_history_only")
+            expected_count = len(selected)
+            if item.get("supervised_frame_count") != expected_count:
+                raise DatasetLockError("opening_supervised_frame_count_mismatch")
+            if item.get("source_group") != perspective.source_group:
+                raise DatasetLockError("opening_source_group_mismatch")
+            target_stop = max(stop for _start, stop in intervals)
+            supervised_sha = sha256(canonical_json_bytes(selected)).hexdigest()
+            sample_key = item.get("sample_key")
+            if not isinstance(sample_key, str) or not sample_key:
+                raise DatasetLockError("invalid_opening_sample_key")
+            update_id = item.get("optimizer_update_id")
+            if not isinstance(update_id, str) or update_id in update_ids:
+                raise DatasetLockError("opening_optimizer_update_id_mismatch")
+            update_ids.add(update_id)
+            samples.append(SequenceSample(
+                perspective_key=key,
+                sample_key=sample_key,
+                target_start_turn=0,
+                target_stop_turn=target_stop,
+                supervised_frames=expected_count,
+                supervised_turns_sha256=supervised_sha,
+                history_only_frames=sum(index < target_stop for index in perspective.history_only_indices),
+                source_group=perspective.source_group,
+                supervised_intervals=tuple(intervals),
+            ))
+        if len(samples) != 1_065 or len({item.sample_key for item in samples}) != 1_065:
+            raise DatasetLockError("opening_perspective_count_mismatch")
+        if sum(item.supervised_frames for item in samples) != 85_440:
+            raise DatasetLockError("opening_supervised_frame_count_mismatch")
+        expected_sources = {
+            "averagejoe": 42_720,
+            "championship": 25_632,
+            "anti_aj_human": 12_816,
+            "im_srry": 4_272,
+        }
+        actual_sources = Counter()
+        for item in samples:
+            actual_sources[item.source_group] += item.supervised_frames
+        if dict(actual_sources) != expected_sources:
+            raise DatasetLockError("opening_source_quota_mismatch")
+        self.samples = tuple(sorted(samples, key=lambda item: item.sample_key))
+
+    def plan_epoch(self, epoch: int) -> SequencePlan:
+        if epoch != 0:
+            raise DatasetLockError("opening_plan_epoch_mismatch")
+        return _make_plan(
+            mode="train", epoch=0, seed=self.seed,
+            plan_schema=SEQUENCE_PLAN_SCHEMA_V2,
+            sampling_protocol=self.sampling_protocol.protocol_id,
+            sampling_protocol_sha256=self.sampling_protocol.fingerprint,
+            samples_per_epoch=85_440,
+            inventory=self.inventory,
+            sampler_fingerprint=self.sampler_fingerprint,
+            batch_size=1,
+            samples=self.samples,
+        )
+
+    def iter_batches(self, plan: SequencePlan) -> Iterator[BCV1SequenceBatch]:
+        if plan.to_bytes() != self.plan_epoch(plan.epoch).to_bytes():
+            raise DatasetLockError("opening_plan_manifest_mismatch")
+        by_key = {item.sample_key: item for item in plan.samples}
+        for group in plan.batch_groups:
+            sequences = [self.inventory.load_sample(by_key[key]) for key in group if key is not None]
+            if len(sequences) != 1:
+                raise DatasetLockError("opening_optimizer_update_lane_mismatch")
+            yield collate_bcv1_sequences(sequences, pad_to_multiple=TBPTT_STEPS, batch_size=1)
+
+
 class SequenceValidationReader:
     """Build deterministic full-episode replay-validation plans only."""
 
@@ -823,6 +1051,7 @@ class SequenceValidationReader:
         batch_size: int = 4,
         expected_frame_audit_sha256: str,
         sampling_protocol: SequenceSamplingProtocol | None = None,
+        sampler_fingerprint_override: str | None = None,
     ) -> None:
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch_size must be positive")
@@ -841,9 +1070,18 @@ class SequenceValidationReader:
         )
         self.lock = self.inventory.lock
         self.sampling_protocol = sampling_protocol or _legacy_sampling_protocol(self.lock)
-        self.sampler_fingerprint = _sha_file(
-            Path(__file__), "missing_sequence_sampler_source"
-        )
+        if sampler_fingerprint_override is not None:
+            if (
+                not isinstance(sampler_fingerprint_override, str)
+                or len(sampler_fingerprint_override) != 64
+                or any(char not in "0123456789abcdef" for char in sampler_fingerprint_override)
+            ):
+                raise DatasetLockError("invalid_sampler_fingerprint_override")
+            self.sampler_fingerprint = sampler_fingerprint_override
+        else:
+            self.sampler_fingerprint = _sha_file(
+                Path(__file__), "missing_sequence_sampler_source"
+            )
 
     def build_plan(self) -> SequencePlan:
         samples = []

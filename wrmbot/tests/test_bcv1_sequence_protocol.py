@@ -607,6 +607,29 @@ def test_19_future_changes_do_not_change_prefix_sequence() -> None:
     assert jnp.array_equal(a.previous_action, b.previous_action)
 
 
+def test_multi_interval_loss_mask_is_union_with_turn_zero_replay() -> None:
+    sequence = build_bcv1_sequence(
+        [_record(i, "multi", "averagejoe") for i in range(12)],
+        supervised_intervals=((2, 4), (7, 9)),
+    )
+    assert sequence.length == 12
+    assert sequence.loss_mask.tolist() == [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+    assert sequence.step_mask.tolist() == [1.0] * 12
+    assert sequence.episode_start.tolist() == [1.0] + [0.0] * 11
+
+
+def test_multi_interval_overlap_and_mask_leakage_fail_closed() -> None:
+    records = [_record(i, "multi-invalid", "averagejoe") for i in range(8)]
+    with pytest.raises(Exception, match="invalid_supervised_intervals"):
+        build_bcv1_sequence(records, supervised_intervals=((2, 5), (4, 6)))
+    with pytest.raises(Exception, match="supervised_interval_contains_excluded_frame"):
+        build_bcv1_sequence(
+            records,
+            excluded_indices=frozenset({3}),
+            supervised_intervals=((2, 5),),
+        )
+
+
 @pytest.mark.parametrize(
     "interrupt", ("model", "optimizer", "state", "plan", "manifest", "directory", "index")
 )

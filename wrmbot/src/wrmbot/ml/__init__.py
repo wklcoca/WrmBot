@@ -55,6 +55,7 @@ from .bcv1 import (
     update_belief_grid,
 )
 from .policy_v1 import BCV1Policy
+from .attestation import AttestationError, load_attestation, verify_attestation
 from .generation import (
     GenerationError,
     LoadedGeneration,
@@ -72,6 +73,8 @@ from .sequence import (
     BCV1_SEQUENCE_SAMPLING_V2,
     ExcludedSequencePerspective,
     SequenceSamplingProtocol,
+    OpeningSamplingProtocol,
+    OPENING_PLAN_SCHEMA,
     SequencePerspective,
     SequencePlan,
     SequenceSample,
@@ -94,6 +97,7 @@ from .training_v1 import (
     evaluate_bcv1_validation,
     load_optimizer_state,
     load_sequence_training_run,
+    load_opening_sequence_training_run,
     make_bcv1_optimizer,
     masked_loss_sums,
     normalize_epoch_loss,
@@ -120,6 +124,7 @@ __all__ = [
     "collate_bcv1_sequences", "encode_previous_action", "initial_belief_grid",
     "load_bcv1_checkpoint", "save_bcv1_checkpoint",
     "tensorize_observation_record", "update_belief_grid", "BCV1Policy",
+    "AttestationError", "load_attestation", "verify_attestation",
     "GenerationError", "LoadedGeneration", "LoadedPlanGeneration",
     "commit_plan_generation", "initialize_run", "load_generation",
     "load_plan_generation", "resume_generation", "resume_plan_generation",
@@ -127,6 +132,8 @@ __all__ = [
     "ExcludedSequencePerspective", "SequencePerspective", "SequencePlan",
     "SequenceSample", "SequenceSamplingProtocol", "BCV1_SEQUENCE_SAMPLING_V2",
     "SequenceTrainingSampler", "SequenceValidationReader",
+    "OpeningSamplingProtocol",
+    "OPENING_PLAN_SCHEMA",
     "canonical_json_bytes",
     "BCV1TrainingConfig", "BCV1TrainingError", "BCV1UpdateResult",
     "EpochExecution", "EpochLossNormalization", "LoadedSequenceTrainingRun", "LossSums",
@@ -135,6 +142,7 @@ __all__ = [
     "build_training_run_manifest", "count_epoch_normalization",
     "evaluate_bcv1_validation", "load_optimizer_state",
     "load_sequence_training_run", "make_bcv1_optimizer",
+    "load_opening_sequence_training_run",
     "resume_bcv1_training", "run_bcv1_epoch", "save_optimizer_state",
     "train_bcv1_sequence", "training_code_fingerprint",
     "validate_loss_masks", "write_bcv1_generation",

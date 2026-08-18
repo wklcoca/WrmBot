@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -42,6 +43,7 @@ from .generation import (
 )
 from .sequence import (
     BCV1_SEQUENCE_SAMPLING_V2,
+    OpeningSequenceTrainingSampler,
     SequencePlan,
     SequenceTrainingSampler,
     SequenceValidationReader,
@@ -257,6 +259,9 @@ TRAINING_PROTOCOL_ID = "bcv1-training-protocol-v1"
 TRAINING_STATE_SCHEMA = 2
 FREE_ACTION_TYPE_OFFSET = len(FEATURE_ORDER) + PLAN_TYPES.index(
     next(item for item in PLAN_TYPES if item.value == "free_action")
+)
+PASS_TYPE_OFFSET = len(FEATURE_ORDER) + PLAN_TYPES.index(
+    next(item for item in PLAN_TYPES if item.value == "pass")
 )
 
 
@@ -649,6 +654,7 @@ class ValidationSums:
     sentinel_hits: int
     action_hits: int
     effective_candidate_frames: int
+    requested_passes: int
 
 
 def _validation_sums(model: BCV1Model, batch: BCV1SequenceBatch) -> ValidationSums:
@@ -672,6 +678,12 @@ def _validation_sums(model: BCV1Model, batch: BCV1SequenceBatch) -> ValidationSu
     chosen_is_free = np.take_along_axis(
         candidate_types, chosen[..., None], axis=-1
     ).squeeze(-1) > 0.5
+    pass_types = np.asarray(batch.batch.candidate_features)[
+        ..., PASS_TYPE_OFFSET
+    ]
+    chosen_is_pass = np.take_along_axis(
+        pass_types, chosen[..., None], axis=-1
+    ).squeeze(-1) > 0.5
     return ValidationSums(
         sums,
         int(np.sum(hits & effective)),
@@ -679,6 +691,7 @@ def _validation_sums(model: BCV1Model, batch: BCV1SequenceBatch) -> ValidationSu
         int(np.sum(chosen_is_free & free)),
         int(np.sum(action_hits & free)),
         int(np.sum(effective & (np.sum(np.asarray(batch.batch.candidate_mask), axis=-1) > 0))),
+        int(np.sum(chosen_is_pass & effective)),
     )
 
 
@@ -722,6 +735,9 @@ def evaluate_bcv1_validation(
         "multi_positive_hit_rate": sum(
             item.multi_positive_hits for item in values
         ) / supervised,
+        "requested_passes": sum(item.requested_passes for item in values),
+        "requested_pass_rate": sum(item.requested_passes for item in values)
+        / supervised,
         "supervised_frames": supervised,
     }
     if not all(
@@ -732,6 +748,7 @@ def evaluate_bcv1_validation(
             result["effective_candidate_coverage"],
             result["free_action_sentinel_accuracy"],
             result["multi_positive_hit_rate"],
+            result["requested_pass_rate"],
         )
     ):
         raise BCV1TrainingError("non_finite_validation")
@@ -740,8 +757,8 @@ def evaluate_bcv1_validation(
 
 @dataclass(frozen=True, slots=True)
 class LoadedSequenceTrainingRun:
-    plan_generation: LoadedPlanGeneration
-    train_sampler: SequenceTrainingSampler
+    plan_generation: LoadedPlanGeneration | None
+    train_sampler: SequenceTrainingSampler | OpeningSequenceTrainingSampler
     validation_reader: SequenceValidationReader
     train_plan: SequencePlan
     validation_plan: SequencePlan
@@ -777,6 +794,7 @@ def load_sequence_training_run(
     expected_generation: str,
     expected_generation_tree_sha256: str,
     expected_index_sha256: str,
+    attestation_path: str | Path | None = None,
 ) -> LoadedSequenceTrainingRun:
     """Reload B2 through restricted train/validation readers only."""
 
@@ -788,6 +806,22 @@ def load_sequence_training_run(
         raise BCV1TrainingError("b2_generation_tree_mismatch")
     if _sha_path(output / "generation-index.json") != expected_index_sha256.lower():
         raise BCV1TrainingError("b2_generation_index_mismatch")
+    if attestation_path is not None:
+        from .attestation import AttestationError, verify_attestation
+        try:
+            verify_attestation(
+                attestation_path,
+                labels_manifest=Path(labels) / "manifest.json",
+                b2_generation_tree=loaded.root,
+                b2_train_plan=loaded.root / "train-sequence-plan.json",
+                b2_validation_plan=loaded.root / "validation-sequence-plan.json",
+                frame_audit=frame_audit,
+                dataset_lock=dataset_lock,
+                candidate_contract=CANDIDATE_RUNTIME_CONTRACT_ID,
+                candidate_contract_sha256=CANDIDATE_RUNTIME_CONTRACT_SHA256,
+            )
+        except AttestationError as exc:
+            raise BCV1TrainingError(str(exc)) from exc
     train_value = loaded.train_plan
     validation_value = loaded.validation_plan
     if train_value.get("schema") != 2 or validation_value.get("schema") != 2:
@@ -826,6 +860,106 @@ def load_sequence_training_run(
         raise BCV1TrainingError("b2_plan_regeneration_mismatch")
     return LoadedSequenceTrainingRun(
         loaded, train_sampler, validation_reader, train_plan, validation_plan
+    )
+
+
+def load_opening_sequence_training_run(
+    *,
+    labels: str | Path,
+    dataset_lock: str | Path,
+    frame_audit: str | Path,
+    opening_plan: str | Path,
+    validation_plan_path: str | Path,
+    expected_plan_sha256: str,
+    expected_generation: str,
+    expected_generation_index_sha256: str,
+    expected_generation_manifest_sha256: str,
+    expected_generation_run_manifest_sha256: str,
+    expected_selection_sha256: str,
+    expected_validation_plan_sha256: str,
+    expected_frame_audit_sha256: str,
+) -> LoadedSequenceTrainingRun:
+    """Load the immutable opening plan with the unchanged validation reader."""
+
+    opening_path = Path(opening_plan)
+    if _sha_path(opening_path) != expected_plan_sha256.lower():
+        raise BCV1TrainingError("opening_plan_sha256_mismatch")
+    generation_root = opening_path.parent
+    manifest_path = generation_root / "generation-manifest.json"
+    selection_path = generation_root / "opening-selection.json"
+    index_path = generation_root.parent.parent / "generation-index.json"
+    run_manifest_path = generation_root.parent.parent / "run-manifest.json"
+    try:
+        manifest_bytes = manifest_path.read_bytes()
+        index_bytes = index_path.read_bytes()
+        generation_manifest = json.loads(manifest_bytes.decode("utf-8"))
+        index_value = json.loads(index_bytes.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BCV1TrainingError("opening_generation_unavailable") from exc
+    if (
+        manifest_bytes != canonical_json_bytes(generation_manifest)
+        or index_bytes != canonical_json_bytes(index_value)
+        or generation_manifest.get("plan_schema") != "bcv1-opening-multi-interval-plan-v1"
+        or generation_manifest.get("generation") != expected_generation
+        or generation_manifest.get("plan_sha256") != expected_plan_sha256.lower()
+        or _sha_path(manifest_path) != expected_generation_manifest_sha256.lower()
+        or _sha_path(index_path) != expected_generation_index_sha256.lower()
+        or _sha_path(run_manifest_path)
+        != expected_generation_run_manifest_sha256.lower()
+        or index_value.get("generation_manifest_sha256")
+        != _sha_path(manifest_path)
+        or index_value.get("generation") != generation_manifest.get("generation")
+        or _sha_path(selection_path) != expected_selection_sha256.lower()
+        or generation_manifest.get("selection_sha256") != expected_selection_sha256.lower()
+        or generation_manifest.get("dataset_lock_sha256")
+        != _sha_path(Path(dataset_lock))
+        or generation_manifest.get("frame_audit_sha256")
+        != expected_frame_audit_sha256.lower()
+    ):
+        raise BCV1TrainingError("opening_generation_binding_mismatch")
+    train_sampler = OpeningSequenceTrainingSampler(
+        labels,
+        dataset_lock,
+        frame_audit,
+        opening_path,
+        expected_frame_audit_sha256=expected_frame_audit_sha256,
+        expected_candidate_contract=CANDIDATE_RUNTIME_CONTRACT_ID,
+        expected_candidate_contract_sha256=CANDIDATE_RUNTIME_CONTRACT_SHA256,
+        batch_size=1,
+    )
+    validation_path = Path(validation_plan_path)
+    try:
+        validation_bytes = validation_path.read_bytes()
+        validation_value = json.loads(validation_bytes.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BCV1TrainingError("opening_validation_plan_unavailable") from exc
+    if (
+        _sha_path(validation_path) != expected_validation_plan_sha256.lower()
+        or validation_bytes != canonical_json_bytes(validation_value)
+        or not isinstance(validation_value, dict)
+        or validation_value.get("schema") != 2
+        or validation_value.get("mode") != "validation"
+        or not isinstance(validation_value.get("sampler_fingerprint"), str)
+    ):
+        raise BCV1TrainingError("opening_validation_plan_sha256_mismatch")
+    validation_reader = SequenceValidationReader(
+        labels,
+        dataset_lock,
+        frame_audit,
+        batch_size=1,
+        expected_frame_audit_sha256=expected_frame_audit_sha256,
+        sampling_protocol=BCV1_SEQUENCE_SAMPLING_V2,
+        sampler_fingerprint_override=validation_value["sampler_fingerprint"],
+    )
+    validation_plan = validation_reader.build_plan()
+    if validation_plan.to_bytes() != validation_bytes:
+        raise BCV1TrainingError("opening_validation_plan_regeneration_mismatch")
+    return LoadedSequenceTrainingRun(
+        plan_generation=None,
+        train_sampler=train_sampler,
+        validation_reader=validation_reader,
+        train_plan=train_sampler.plan_epoch(0),
+        validation_plan=validation_plan,
     )
 
 
@@ -969,7 +1103,18 @@ def build_training_run_manifest(
         "train_plan_sha256", "trainer_code_fingerprint",
         "validation_plan_sha256",
     }
-    if set(provenance) != required:
+    formal_required = {
+        "private_commit",
+        "opening_generation",
+        "opening_generation_index_sha256",
+        "opening_generation_manifest_sha256",
+        "opening_generation_run_manifest_sha256",
+        "opening_selection_sha256",
+        "contract_attestation_sha256",
+        "inventory_cache_sha256",
+    }
+    expected_keys = required | formal_required if formal else required
+    if set(provenance) != expected_keys:
         raise BCV1TrainingError("training_provenance_keys_mismatch")
     manifest = {
         "b2_generation": provenance["b2_generation"],
@@ -998,6 +1143,31 @@ def build_training_run_manifest(
         "trainer_code_fingerprint": provenance["trainer_code_fingerprint"],
         "validation_plan_sha256": provenance["validation_plan_sha256"],
     }
+    if formal:
+        manifest.update(
+            {
+                "private_commit": provenance["private_commit"],
+                "opening_generation": provenance["opening_generation"],
+                "opening_generation_index_sha256": provenance[
+                    "opening_generation_index_sha256"
+                ],
+                "opening_generation_manifest_sha256": provenance[
+                    "opening_generation_manifest_sha256"
+                ],
+                "opening_generation_run_manifest_sha256": provenance[
+                    "opening_generation_run_manifest_sha256"
+                ],
+                "opening_selection_sha256": provenance[
+                    "opening_selection_sha256"
+                ],
+                "contract_attestation_sha256": provenance[
+                    "contract_attestation_sha256"
+                ],
+                "inventory_cache_sha256": provenance[
+                    "inventory_cache_sha256"
+                ],
+            }
+        )
     manifest["training_config_fingerprint"] = sha256(
         canonical_json_bytes(manifest)
     ).hexdigest()
