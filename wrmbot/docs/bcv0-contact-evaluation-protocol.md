@@ -26,13 +26,17 @@ Policies receive only their own fog-of-war observations. Full states are written
 
 ## Stateful history boundary
 
-The executable C path supports stateless BC-v0, FixedRule, Hunter, and Expander, plus BC-v1 continuation through the generic visible-history lifecycle below. The public repository does not provide executable human.exe or zzd adapters and must not silently substitute another policy for either one.
+The executable C path supports stateless BC-v0, FixedRule, Hunter, and Expander. BC-v1 continuation's
+mechanical interface, turn-zero visible history, and relay lifecycle are implemented and synthetically
+verified. A real formal-checkpoint relay remains qualification-gated until an epoch 0 checkpoint passes
+the strict read-only binding loader. The public repository does not provide executable human.exe or zzd
+adapters and must not silently substitute another policy for either one.
 
 A distinct stateful relay policy must implement both `observe_visible(observation, player_id, key)` and `record_executed_action(actual_action)`. From simulator turn 0, the active leg consumes its visible observation through `decide` while every inactive stateful leg receives the same player's visible observation through `observe_visible`. After every completed environment step, both legs receive the actual canonical action submitted for their player. Full `GameState` is never passed to any policy method.
 
 Midgame snapshot continuation never reconstructs a stateful policy by replaying observations. It requires a private opaque-bytes token from the same continuous source run, bound to policy ID, player ID, next turn, visible-history SHA, executed-action-history SHA, and payload SHA. The evaluator calls `restore_state(token)`, immediately calls `clone_state()`, and requires the metadata and payload fingerprint to round-trip before the first decision. Missing, mismatched, or unsupported tokens fail closed. Token payloads are never serialized into snapshot bundles or reports.
 
-A private adapter pilot, if separately authorized, must run continuously from turn 0, observe every inactive frame, receive the executed action after every step, and provide the verified clone/restore token above for any snapshot. Neither third-party source nor private runtime artifacts belong in this public repository. BC-v1 continuation implements the live relay lifecycle; cross-process stateful snapshot continuation still requires an externally supplied, verified opaque token.
+A private adapter pilot, if separately authorized, must run continuously from turn 0, observe every inactive frame, receive the executed action after every step, and provide the verified clone/restore token above for any snapshot. Neither third-party source nor private runtime artifacts belong in this public repository. BC-v1 implements the live relay lifecycle; cross-process stateful snapshot continuation still requires an externally supplied, verified opaque token. Synthetic verification establishes interface behavior only, not formal-checkpoint qualification or strength.
 
 ## Snapshot eligibility
 

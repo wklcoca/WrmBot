@@ -15,6 +15,11 @@ from wrmbot.contact_eval import (
     execute_snapshot_experiment,
     extract_balanced_contact_snapshots,
 )
+from wrmbot.bcv1_relay import (
+    BCV1RelayBinding,
+    load_bcv1_relay_checkpoint,
+    run_bcv1_relay_suite,
+)
 from wrmbot.simulator import (
     ExpanderPolicy,
     FixedRulePolicy,
@@ -91,6 +96,16 @@ def _load_game_records(paths: list[Path]) -> list[dict]:
     return [json.loads(path.read_text(encoding="utf-8")) for path in files]
 
 
+def _load_expected_model_config(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid_bc_v1_model_config") from exc
+    if not isinstance(value, dict):
+        raise ValueError("invalid_bc_v1_model_config")
+    return value
+
+
 def _add_grid_arguments(parser: argparse.ArgumentParser, *, truncation: int) -> None:
     parser.add_argument("--rows", type=int, default=6)
     parser.add_argument("--cols", type=int, default=6)
@@ -154,6 +169,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     snapshot.add_argument("--repetitions", type=int, default=2)
     _add_grid_arguments(snapshot, truncation=80)
+
+    bcv1_relay = subparsers.add_parser(
+        "bc-v1-relay",
+        help="run read-only BC-v1 relays against executable references",
+    )
+    bcv1_relay.add_argument("output", type=Path)
+    bcv1_relay.add_argument("--bc-v1-checkpoint", type=Path, required=True)
+    bcv1_relay.add_argument("--bc-v1-run-manifest", type=Path, required=True)
+    bcv1_relay.add_argument("--bc-v1-generation-manifest", type=Path, required=True)
+    bcv1_relay.add_argument("--bc-v1-generation", required=True)
+    bcv1_relay.add_argument("--bc-v1-public-commit", required=True)
+    bcv1_relay.add_argument("--bc-v1-code-sha", required=True)
+    bcv1_relay.add_argument("--bc-v1-model-config", type=Path, required=True)
+    bcv1_relay.add_argument("--bc-v0-checkpoint", type=Path)
+    bcv1_relay.add_argument("--bc-v0-manifest", type=Path)
+    bcv1_relay.add_argument(
+        "--references",
+        default="bc-v0,fixed-rule,hunter,expander",
+        help="comma-separated references; allowed: bc-v0,fixed-rule,hunter,expander",
+    )
+    bcv1_relay.add_argument("--seed-start", type=int, default=0)
+    bcv1_relay.add_argument("--seed-count", type=int, default=1)
+    bcv1_relay.add_argument("--repetitions", type=int, default=2)
+    _add_grid_arguments(bcv1_relay, truncation=80)
+    _add_switch_arguments(bcv1_relay)
     return parser
 
 
@@ -214,7 +254,7 @@ def main() -> int:
             "snapshot_bundle_sha256": bundle["snapshot_bundle_sha256"],
             "snapshots": len(bundle["snapshots"]),
         }
-    else:
+    elif args.command == "snapshot":
         bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
         bc_factory, _ = _bc_factory(args.checkpoint, args.manifest)
         focal_factories = {"bc-v0": bc_factory}
@@ -227,6 +267,53 @@ def main() -> int:
             opponent_factory=_expert_factory(args.opponent),
             config=_config(args),
             repetitions=args.repetitions,
+        )
+    else:
+        if args.seed_start < 0 or args.seed_count < 1:
+            parser.error("seed range must be non-negative and non-empty")
+        references = tuple(
+            item.strip() for item in args.references.split(",") if item.strip()
+        )
+        allowed = {"bc-v0", "fixed-rule", "hunter", "expander"}
+        if not references or any(item not in allowed for item in references):
+            parser.error("references must be from bc-v0,fixed-rule,hunter,expander")
+        if len(set(references)) != len(references):
+            parser.error("references must be unique")
+        if "bc-v0" in references and (
+            args.bc_v0_checkpoint is None or args.bc_v0_manifest is None
+        ):
+            parser.error("bc-v0 reference requires --bc-v0-checkpoint and --bc-v0-manifest")
+        binding = BCV1RelayBinding(
+            checkpoint=args.bc_v1_checkpoint,
+            run_manifest=args.bc_v1_run_manifest,
+            generation_manifest=args.bc_v1_generation_manifest,
+            expected_generation=args.bc_v1_generation,
+            expected_public_commit=args.bc_v1_public_commit,
+            expected_code_sha256=args.bc_v1_code_sha,
+            expected_model_config=_load_expected_model_config(args.bc_v1_model_config),
+        )
+        loaded = load_bcv1_relay_checkpoint(binding)
+        reference_factories: dict[str, Callable] = {}
+        if "bc-v0" in references:
+            bc_v0_factory, _ = _bc_factory(args.bc_v0_checkpoint, args.bc_v0_manifest)
+            reference_factories["bc-v0"] = bc_v0_factory
+        for reference in references:
+            if reference != "bc-v0":
+                reference_factories[reference] = _expert_factory(reference)
+        summary = run_bcv1_relay_suite(
+            args.output,
+            seeds=tuple(range(args.seed_start, args.seed_start + args.seed_count)),
+            bcv1_factory=loaded.policy_factory,
+            reference_factories=reference_factories,
+            switch_spec=_switch(args),
+            config=_config(args),
+            repetitions=args.repetitions,
+            provenance={
+                **loaded.metadata,
+                "historical_600_games_included": False,
+                "holdout_or_test_data_read": False,
+                "checkpoint_selection_affected": False,
+            },
         )
     print(json.dumps(summary, ensure_ascii=True, separators=(",", ":"), sort_keys=True))
     return 0

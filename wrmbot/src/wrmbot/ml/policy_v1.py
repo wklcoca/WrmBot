@@ -175,6 +175,79 @@ class BCV1Policy:
             model_error=reason if is_model_error else None,
         )
 
+    def _check_history_input(self, state: RuleInput, player_id: int) -> None:
+        if self.episode_id is None:
+            raise RuntimeError("bcv1_history_episode_not_started")
+        if self.episode_player != player_id:
+            raise RuntimeError("bcv1_history_episode_player_mismatch")
+        expected_turn = 0 if self.last_turn is None else self.last_turn + 1
+        if state.turn != expected_turn:
+            raise RuntimeError(
+                "bcv1_visible_history_turn_discontinuity:"
+                f"expected_{expected_turn}:got_{state.turn}"
+            )
+
+    def _forward_visible(
+        self,
+        state: RuleInput,
+        candidates: tuple[CandidatePlan, ...],
+    ) -> tuple[Any, Any, Any, Any, Any]:
+        """Run one visible frame without selecting or executing an action."""
+
+        current = tensorize_rule_input(state, candidates)
+        if current.board.shape[0] != 1:
+            raise TensorizationError("invalid_bcv1_online_batch_shape")
+        belief = update_belief_grid(
+            self.belief,
+            current.board[0],
+            turn_delta=0 if self.last_turn is None else 1,
+            reset=self.last_turn is None,
+        )
+        candidate_logits, action_logits, value, hidden = bcv1_step_batched(
+            self.model,
+            current,
+            belief[None, ...],
+            self.hidden[None, ...],
+            self.previous_action[None, ...],
+        )
+        if not all(
+            bool(jnp.all(jnp.isfinite(item)))
+            for item in (candidate_logits, action_logits, value, hidden)
+        ):
+            raise TensorizationError("non_finite_model_output")
+        return candidate_logits, action_logits, value, hidden, belief
+
+    def _commit_visible_history(self, state: RuleInput, hidden: Any, belief: Any) -> None:
+        self.belief = belief
+        self.hidden = hidden[0]
+        self.last_turn = state.turn
+
+    def observe_visible(self, observation: object, player_id: int, key: object) -> None:
+        """Consume an inactive relay frame using visible information only.
+
+        No action is selected here. The actual action from the environment is
+        supplied later through ``record_executed_action``.
+        """
+
+        del key
+        state = rule_input_from_observation(observation, player_id)
+        self._check_history_input(state, player_id)
+        generation = self.pipeline.evaluate_timed(state)
+        try:
+            _candidate, _action, _value, hidden, belief = self._forward_visible(
+                state, generation.output.candidates
+            )
+        except (TensorizationError, TypeError, ValueError, IndexError) as exc:
+            raise RuntimeError(f"bcv1_history_model_error:{exc}") from exc
+        self._commit_visible_history(state, hidden, belief)
+
+    def record_executed_action(self, actual_action: PrimitiveAction) -> None:
+        """Bind the previous-action feature to the Executor's actual result."""
+
+        if not isinstance(actual_action, PrimitiveAction):
+            raise TypeError("bcv1_executed_action_invalid")
+        self.previous_action = encode_previous_action(actual_action)
+
     def decide(
         self,
         observation: object,
@@ -212,27 +285,9 @@ class BCV1Policy:
                 "model_fallback:sequence_turn_discontinuity",
             )
         try:
-            current = tensorize_rule_input(state, candidates)
-            if current.board.shape[0] != 1:
-                raise TensorizationError("invalid_bcv1_online_batch_shape")
-            belief = update_belief_grid(
-                self.belief,
-                current.board[0],
-                turn_delta=0 if self.last_turn is None else 1,
-                reset=self.last_turn is None,
+            candidate_logits, action_logits, _value, hidden, belief = self._forward_visible(
+                state, candidates
             )
-            candidate_logits, action_logits, value, hidden = bcv1_step_batched(
-                self.model,
-                current,
-                belief[None, ...],
-                self.hidden[None, ...],
-                self.previous_action[None, ...],
-            )
-            if not all(
-                bool(jnp.all(jnp.isfinite(item)))
-                for item in (candidate_logits, action_logits, value, hidden)
-            ):
-                raise TensorizationError("non_finite_model_output")
             selection = select_plan(
                 state, candidates, candidate_logits[0], action_logits[0]
             )

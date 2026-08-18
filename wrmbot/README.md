@@ -46,13 +46,20 @@ python tools/run_contact_relay_eval.py smoke wrmbot/runs/contact-smoke
 `first_contact` 在敌军首次进入被测侧视野的同一决策帧切换；`post_contact_window` 在该回合
 后保留固定窗口。整局未见敌军时写入 `contact.censored=true`。`extract` 可从这些轨迹选择
 领地/兵力接近且敌军刚进入视野的状态，`snapshot` 再让 BC-v0 与可执行教师从完全相同的
-状态 SHA 分叉继续。C 支持 BC-v0、FixedRule、Hunter、Expander 和 BC-v1 continuation；公开仓库
-未实现 human.exe 或 zzd 的可执行 adapter，也不包含其源码或运行产物。BC-v1 从 turn 0 连续
+状态 SHA 分叉继续。公开 C 可执行路径支持 BC-v0、FixedRule、Hunter 和 Expander。BC-v1
+continuation 的机械接口、turn-0 history 与 relay contract 已实现并通过合成验证；真实正式
+checkpoint relay 仍需 epoch 0 产物通过 qualification，不能从合成测试推断强度。BC-v1 从 turn 0 连续
 消费玩家可见观测，在 inactive 阶段只更新 belief/hidden，并在每次环境 step 后记录 Executor
 实际执行动作；历史断裂或模型异常均失败关闭。有状态 snapshot 只接受通过 round-trip 校验的
 `clone_state`/`restore_state` token，不用完整模拟器状态或可见历史重放伪造策略记忆。逐局契约见
 [`schemas/contact-relay-game-v1.schema.json`](schemas/contact-relay-game-v1.schema.json)，
 实验口径与验收建议见 [`docs/bcv0-contact-evaluation-protocol.md`](docs/bcv0-contact-evaluation-protocol.md)。
+
+`bc-v1-relay` 是 epoch 0 checkpoint 产生后的只读诊断入口。它严格绑定 model config、candidate
+contract、generation、trainer/code fingerprint 和 public commit SHA，支持 T25、首次接敌和
+接敌后窗口三种切换口径，并将 requested PASS、executed move、model error 与 Executor fallback
+分开报告。入口只写独立诊断目录，不读取 test/player/v19 holdout，也不改变 checkpoint 选择；在
+冻结公开提交 SHA 且 epoch 0 完成前不得运行真实 checkpoint smoke。
 
 代码中的 `VERSION_AUDIT` 是版本门控的唯一注册表：v15/v16/v18/v19 为 `current_teacher_format`，v14 为历史序列化动作时序，v11/v13 为历史规则时代但不具备教师资格。详见 [`../docs/replay-version-audit.md`](../docs/replay-version-audit.md)。
 

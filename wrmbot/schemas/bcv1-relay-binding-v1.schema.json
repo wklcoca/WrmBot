@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv1-relay-binding-v1.schema.json",
+  "title": "BC-v1 read-only relay checkpoint binding",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "checkpoint_sha256",
+    "generation",
+    "public_commit",
+    "code_sha256",
+    "candidate_runtime_contract",
+    "candidate_runtime_contract_sha256",
+    "model_config",
+    "formal",
+    "synthetic",
+    "checkpoint_selection_affected",
+    "holdout_or_test_data_read"
+  ],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv1-relay.binding.v1"},
+    "checkpoint_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "generation": {"type": "string", "pattern": "^generation-[0-9]{4}-[0-9a-f]{16}$"},
+    "public_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "code_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "candidate_runtime_contract": {"type": "string", "minLength": 1},
+    "candidate_runtime_contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "model_config": {"type": "object"},
+    "formal": {"const": true},
+    "synthetic": {"const": false},
+    "checkpoint_selection_affected": {"const": false},
+    "holdout_or_test_data_read": {"const": false}
+  }
+}

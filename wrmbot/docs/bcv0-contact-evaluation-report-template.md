@@ -73,7 +73,7 @@ Model-error and Executor-fallback PASS frames must not be counted as requested s
 
 - No test/holdout data was read.
 - No formal training, BC-v1 modification, or B2/C1 generation change occurred.
-- Public C supports BC-v0/FixedRule/Hunter/Expander and BC-v1 continuation through the visible-history lifecycle. Cross-process stateful snapshots require a verified opaque token. No human.exe/zzd executable adapter or private pilot artifact is included.
+- Public C supports BC-v0/FixedRule/Hunter/Expander. BC-v1 continuation's mechanical relay contract is implemented and synthetically verified; real formal-checkpoint relay remains qualification-gated. Cross-process stateful snapshots require a verified opaque token. No human.exe/zzd executable adapter or private pilot artifact is included.
 - Exploratory outcomes are not a global strength conclusion.
 - List adapter, simulator, map-distribution, sample-size, censoring, and truncation limitations here.
 
