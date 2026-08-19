@@ -361,6 +361,16 @@ def build_bcv1_sequence(
         supervised = (
             observable if index in excluded_indices else tensorize_record(record)
         )
+        # Labels outside the selected supervision union still need to be
+        # materialized for causal history, but are not valid loss targets.
+        # Keep the original target on selected, non-excluded frames only so
+        # the batch invariant free_action_target <= step_mask * loss_mask is
+        # true before the compiled training path sees the sequence.
+        free_action_target = (
+            supervised.free_action_target
+            if index in selected and index not in excluded_indices
+            else jnp.asarray(0.0, dtype=jnp.float32)
+        )
         batch = BCBatch(
             observable.board,
             observable.board_positions,
@@ -368,7 +378,7 @@ def build_bcv1_sequence(
             observable.candidate_features,
             observable.candidate_mask,
             supervised.positive_mask,
-            supervised.free_action_target,
+            free_action_target,
             observable.action_mask,
             supervised.action_target,
             supervised.value_target,

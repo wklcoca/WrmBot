@@ -41,6 +41,7 @@ from wrmbot.ml import (
     write_generation,
 )
 from wrmbot.ml.sequence import _allocate_weighted, _require_source_capacity
+from wrmbot.ml.training_v1 import count_epoch_normalization, validate_loss_masks
 
 
 FEATURES = (
@@ -569,6 +570,53 @@ def test_16_masks_padding_and_empty_lane_are_fail_safe() -> None:
     assert jnp.all(batch.step_mask[1] == 0)
     assert jnp.all(batch.loss_mask[1] == 0)
     assert jnp.all(batch.episode_start[1] == 0)
+
+
+def test_free_action_target_is_cleared_on_history_only_interval_and_padding() -> None:
+    records = [_record(i, "free-mask", "averagejoe") for i in range(5)]
+    records[1]["free_action_target"] = True
+    records[2]["free_action_target"] = True
+    records[4]["free_action_target"] = True
+    sequence = build_bcv1_sequence(
+        records,
+        excluded_indices=frozenset({1}),
+        supervised_intervals=((0, 1), (2, 3)),
+    )
+    batch = collate_bcv1_sequences([sequence], pad_to_multiple=32, batch_size=2)
+    # Turn 1 is history-only and turn 4 is outside the materialized interval.
+    assert batch.batch.free_action_target[0, :5].tolist() == [0.0, 0.0, 1.0, 0.0, 0.0]
+    assert jnp.all(batch.batch.free_action_target[:, 5:] == 0)
+    assert jnp.all(batch.batch.free_action_target <= batch.step_mask * batch.loss_mask)
+    validate_loss_masks(
+        batch.step_mask, batch.loss_mask, batch.batch.free_action_target
+    )
+
+
+def test_multi_interval_free_action_normalization_preserves_selected_targets() -> None:
+    records = [_record(i, "free-union", "averagejoe") for i in range(10)]
+    records[1]["free_action_target"] = True
+    records[3]["free_action_target"] = True
+    records[7]["free_action_target"] = True
+    sequence = build_bcv1_sequence(
+        records,
+        supervised_intervals=((1, 4), (7, 9)),
+    )
+    batch = collate_bcv1_sequences([sequence], pad_to_multiple=32)
+    assert batch.loss_mask[0, :10].tolist() == [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+    assert batch.batch.free_action_target[0, :10].tolist() == [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    normalization = count_epoch_normalization([batch])
+    assert normalization.supervised_frames == 5
+    assert normalization.free_action_frames == 3
+    left = collate_bcv1_sequences([sequence], pad_to_multiple=32)
+    right = collate_bcv1_sequences([
+        build_bcv1_sequence(
+            records,
+            supervised_intervals=((1, 4), (7, 9)),
+        )
+    ], pad_to_multiple=32)
+    for field in left.batch.__dataclass_fields__:
+        assert jnp.array_equal(getattr(left.batch, field), getattr(right.batch, field))
+    assert jnp.array_equal(left.loss_mask, right.loss_mask)
 
 
 @pytest.mark.parametrize("length,expected", ((1, 32), (31, 32), (32, 32), (33, 64)))
