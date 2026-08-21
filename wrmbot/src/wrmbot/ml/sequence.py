@@ -1014,10 +1014,10 @@ class OpeningSequenceTrainingSampler:
         self.samples = tuple(sorted(samples, key=lambda item: item.sample_key))
 
     def plan_epoch(self, epoch: int) -> SequencePlan:
-        if epoch != 0:
+        if type(epoch) is not int or epoch < 0:
             raise DatasetLockError("opening_plan_epoch_mismatch")
         return _make_plan(
-            mode="train", epoch=0, seed=self.seed,
+            mode="train", epoch=epoch, seed=self.seed,
             plan_schema=SEQUENCE_PLAN_SCHEMA_V2,
             sampling_protocol=self.sampling_protocol.protocol_id,
             sampling_protocol_sha256=self.sampling_protocol.fingerprint,

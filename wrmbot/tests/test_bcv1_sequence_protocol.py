@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -40,7 +41,12 @@ from wrmbot.ml import (
     stage_plan_generation,
     write_generation,
 )
-from wrmbot.ml.sequence import _allocate_weighted, _require_source_capacity
+from wrmbot.ml.sequence import (
+    OpeningSequenceTrainingSampler,
+    _allocate_weighted,
+    _require_source_capacity,
+)
+import wrmbot.ml.sequence as sequence_module
 from wrmbot.ml.training_v1 import count_epoch_normalization, validate_loss_masks
 
 
@@ -50,6 +56,29 @@ FEATURES = (
     "target_armies", "target_value", "route_length", "threat_distance",
     "defense_margin",
 )
+
+
+def test_opening_sampler_reuses_frozen_selection_for_later_epoch(monkeypatch) -> None:
+    sampler = object.__new__(OpeningSequenceTrainingSampler)
+    sampler.seed = 0
+    sampler.sampling_protocol = SimpleNamespace(
+        protocol_id="opening-v1", fingerprint="a" * 64
+    )
+    sampler.inventory = object()
+    sampler.sampler_fingerprint = "b" * 64
+    sampler.samples = ()
+    captured = {}
+
+    def fake_make_plan(**values):
+        captured.update(values)
+        return values
+
+    monkeypatch.setattr(sequence_module, "_make_plan", fake_make_plan)
+    plan = sampler.plan_epoch(1)
+    assert plan["epoch"] == 1
+    assert plan["samples"] is sampler.samples
+    with pytest.raises(DatasetLockError, match="opening_plan_epoch_mismatch"):
+        sampler.plan_epoch(-1)
 ROLES = (
     ("averagejoe", "Average Joe"),
     ("champion_human", "Champion"),
