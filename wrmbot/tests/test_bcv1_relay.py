@@ -25,6 +25,10 @@ PUBLIC_COMMIT = "1" * 40
 CODE_SHA = "2" * 64
 GENERATION = "generation-0000-aaaaaaaaaaaaaaaa"
 MODEL_CONFIG = {"hidden": 32, "seed": 0}
+FORMAL_MODEL_CONFIG = {
+    "model_initialization": {"gru_hidden": 32},
+    "seed": 0,
+}
 
 
 def _sha(path: Path) -> str:
@@ -37,6 +41,7 @@ def _write_canonical(path: Path, value: dict[str, Any]) -> None:
 
 
 def _make_binding(tmp_path: Path, **changes: Any) -> BCV1RelayBinding:
+    run_config = changes.pop("run_config", MODEL_CONFIG)
     run_dir = tmp_path / "run"
     generation_dir = run_dir / "generations" / GENERATION
     generation_dir.mkdir(parents=True)
@@ -57,7 +62,7 @@ def _make_binding(tmp_path: Path, **changes: Any) -> BCV1RelayBinding:
         "synthetic": False,
         "public_commit": PUBLIC_COMMIT,
         "trainer_code_fingerprint": CODE_SHA,
-        "config": MODEL_CONFIG,
+        "config": run_config,
         "candidate_runtime_contract": CANDIDATE_RUNTIME_CONTRACT_ID,
         "candidate_runtime_contract_sha256": CANDIDATE_RUNTIME_CONTRACT_SHA256,
     }
@@ -104,6 +109,16 @@ def test_synthetic_formal_shaped_checkpoint_loads(tmp_path: Path) -> None:
     assert loaded.metadata["generation"] == GENERATION
     assert loaded.metadata["candidate_runtime_contract"] == CANDIDATE_RUNTIME_CONTRACT_ID
     assert loaded.policy_factory().policy_id == "bc-v1"
+
+
+def test_formal_training_config_derives_checkpoint_model_config(tmp_path: Path) -> None:
+    binding = _make_binding(
+        tmp_path,
+        run_config=FORMAL_MODEL_CONFIG,
+        expected_model_config=FORMAL_MODEL_CONFIG,
+    )
+    loaded = load_bcv1_relay_checkpoint(binding)
+    assert loaded.metadata["model_config"] == {"hidden": 32, "seed": 0}
 
 
 @pytest.mark.parametrize(

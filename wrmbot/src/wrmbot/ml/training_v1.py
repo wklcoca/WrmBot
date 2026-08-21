@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import equinox as eqx
 import jax
@@ -994,6 +994,7 @@ def run_bcv1_epoch(
     config: BCV1TrainingConfig,
     *,
     normalization: EpochLossNormalization | None = None,
+    progress_callback: Callable[[int, int, float], None] | None = None,
 ) -> EpochExecution:
     if normalization is None:
         materialized = tuple(batches)
@@ -1018,6 +1019,19 @@ def run_bcv1_epoch(
         update_norms.append(result.update_norm)
         clip_count += int(result.clipped)
         update_count += 1
+        if progress_callback is not None:
+            update_loss = normalize_update_loss(
+                result.sums,
+                normalization,
+                candidate_weight=config.candidate_weight,
+                free_action_weight=config.free_action_weight,
+                value_weight=config.value_weight,
+            )
+            progress_callback(
+                update_count,
+                normalization.optimizer_updates,
+                float(update_loss.total),
+            )
     if update_count != normalization.optimizer_updates:
         raise BCV1TrainingError("optimizer_update_count_mismatch")
     total_sums = add_loss_sums(sums)

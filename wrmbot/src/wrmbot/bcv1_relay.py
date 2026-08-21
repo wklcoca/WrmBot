@@ -61,6 +61,29 @@ def _sha256_text(value: str, reason: str) -> str:
     return value
 
 
+def _runtime_model_config(training_config: Mapping[str, Any]) -> dict[str, int]:
+    """Extract the checkpoint constructor config from a frozen run config.
+
+    Formal run manifests bind the complete training protocol under ``config``;
+    relay loading still needs only the model seed and recurrent width.  Keep
+    the compact ``hidden``/``seed`` shape supported for synthetic fixtures.
+    """
+
+    if type(training_config.get("hidden")) is int and type(training_config.get("seed")) is int:
+        return {
+            "hidden": int(training_config["hidden"]),
+            "seed": int(training_config["seed"]),
+        }
+    model_initialization = training_config.get("model_initialization")
+    if not isinstance(model_initialization, Mapping):
+        raise BCV1RelayBindingError("bcv1_model_config_missing_hidden_or_seed")
+    hidden = model_initialization.get("gru_hidden")
+    seed = training_config.get("seed")
+    if type(hidden) is not int or type(seed) is not int:
+        raise BCV1RelayBindingError("bcv1_model_config_missing_hidden_or_seed")
+    return {"hidden": int(hidden), "seed": int(seed)}
+
+
 @dataclass(frozen=True, slots=True)
 class BCV1RelayBinding:
     """All immutable values that must match before a BC-v1 relay can run."""
@@ -186,11 +209,9 @@ def load_bcv1_relay_checkpoint(
     ):
         raise BCV1RelayBindingError("bcv1_generation_state_binding_mismatch")
 
-    config = dict(binding.expected_model_config)
-    hidden = config.get("hidden")
-    seed = config.get("seed")
-    if type(hidden) is not int or type(seed) is not int:
-        raise BCV1RelayBindingError("bcv1_model_config_missing_hidden_or_seed")
+    config = _runtime_model_config(binding.expected_model_config)
+    hidden = config["hidden"]
+    seed = config["seed"]
     try:
         template = BCV1Model(hidden=hidden, key=jax.random.PRNGKey(seed))
         model = load_bcv1_checkpoint(template, checkpoint)

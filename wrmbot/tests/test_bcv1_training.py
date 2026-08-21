@@ -4,6 +4,7 @@ from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
+import time
 
 import equinox as eqx
 import jax
@@ -65,10 +66,11 @@ def test_run_manifest_binds_candidate_runtime_contract() -> None:
 
 def test_formal_epoch_window_cannot_enter_epoch_one() -> None:
     assert list(TOOL._authorized_formal_epochs(0, 1)) == [0]
+    assert list(TOOL._authorized_formal_epochs(1, 1)) == [1]
     with pytest.raises(BCV1TrainingError, match="formal_epoch_override_forbidden"):
         TOOL._authorized_formal_epochs(0, 2)
     with pytest.raises(BCV1TrainingError, match="formal_epoch_not_authorized"):
-        TOOL._authorized_formal_epochs(1, 1)
+        TOOL._authorized_formal_epochs(2, 1)
 
 
 def test_resume_reports_candidate_contract_mismatch_before_manifest_drift(
@@ -148,6 +150,49 @@ def test_one_complete_sequence_produces_one_optimizer_update() -> None:
     assert execution.metrics["supervised_frames"] == 113
     assert execution.metrics["free_action_frames"] == 5
     assert execution.metrics["gradient_norm_clipped_max"] <= 1.0
+
+
+def test_epoch_progress_callback_reports_each_completed_update() -> None:
+    train, _validation = TOOL.synthetic_batches()
+    config = BCV1TrainingConfig()
+    model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
+    optimizer = make_bcv1_optimizer(config)
+    events: list[tuple[int, int, float]] = []
+    run_bcv1_epoch(
+        model,
+        optimizer,
+        optimizer.init(model),
+        train,
+        config,
+        progress_callback=lambda update, total, loss: events.append(
+            (update, total, loss)
+        ),
+    )
+    assert [item[0] for item in events] == [1, 2, 3, 4, 5]
+    assert all(item[1] == 5 and jnp.isfinite(item[2]) for item in events)
+
+
+def test_progress_sidecar_is_atomic_and_observational(tmp_path: Path, capsys) -> None:
+    path = tmp_path / "progress.json"
+    TOOL._write_progress_sidecar(
+        path,
+        epoch=1,
+        optimizer_update=16,
+        total_updates=1_065,
+        started=time.perf_counter() - 1.0,
+        last_update_loss=1.25,
+    )
+    value = json.loads(path.read_text(encoding="utf-8"))
+    assert value["epoch"] == 1
+    assert value["phase"] == "train"
+    assert value["optimizer_update"] == 16
+    assert value["total_updates"] == 1_065
+    assert value["last_update_loss"] == 1.25
+    assert isinstance(value["pid"], int)
+    assert value["elapsed_seconds"] >= 0
+    assert "memory_bytes" in value and "timestamp" in value
+    assert "update=16/1065" in capsys.readouterr().out
+    assert not list(tmp_path.glob(".progress.json.tmp-*"))
 
 
 def test_validation_uses_global_frame_denominators() -> None:

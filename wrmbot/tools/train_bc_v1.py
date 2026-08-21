@@ -6,6 +6,7 @@ import argparse
 import ctypes
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -405,16 +406,16 @@ def _file_sha(path: Path) -> str:
 def _authorized_formal_epochs(start_epoch: int, epochs: int) -> range:
     """Return the explicitly authorized formal epoch window.
 
-    The command-line contract currently authorizes exactly epoch 0.  A resume
-    at epoch 1 requires a later code/protocol change and cannot be reached by
-    passing ``--epochs 1`` again.
+    The command-line contract authorizes one explicitly selected epoch at a
+    time. The current continuation window is epoch 1; later epochs remain
+    fail-closed until separately authorized.
     """
 
     if type(epochs) is not int or epochs != 1:
         raise BCV1TrainingError("formal_epoch_override_forbidden")
-    if start_epoch != 0:
+    if start_epoch not in (0, 1):
         raise BCV1TrainingError("formal_epoch_not_authorized")
-    return range(0, 1)
+    return range(start_epoch, start_epoch + 1)
 
 
 def _tree_max_abs_difference(left: Any, right: Any) -> float:
@@ -465,6 +466,41 @@ def _process_peak_working_set_bytes() -> int | None:
         return value if sys.platform == "darwin" else value * 1024
     except (ImportError, OSError, ValueError):
         return None
+
+
+def _write_progress_sidecar(
+    path: Path,
+    *,
+    epoch: int,
+    optimizer_update: int,
+    total_updates: int,
+    started: float,
+    last_update_loss: float,
+) -> None:
+    """Atomically publish observational progress outside generations."""
+    payload = {
+        "epoch": epoch,
+        "phase": "train",
+        "optimizer_update": optimizer_update,
+        "total_updates": total_updates,
+        "elapsed_seconds": time.perf_counter() - started,
+        "last_update_loss": last_update_loss,
+        "memory_bytes": _process_peak_working_set_bytes(),
+        "pid": os.getpid(),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    temporary.write_bytes(canonical_json_bytes(payload))
+    with temporary.open("r+b") as handle:
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    print(
+        "bcv1 progress "
+        f"epoch={epoch} update={optimizer_update}/{total_updates} "
+        f"loss={last_update_loss:.6g}",
+        flush=True,
+    )
 
 
 def _epoch0_view(turn: int) -> str:
@@ -934,6 +970,19 @@ def run_formal_training(
         best_epoch = -1
         without_improvement = 0
         history = []
+    progress_path = output_dir / "progress.json"
+
+    def report_progress(update: int, total: int, loss: float) -> None:
+        if update % 16 == 0 or update == total:
+            _write_progress_sidecar(
+                progress_path,
+                epoch=start_epoch,
+                optimizer_update=update,
+                total_updates=total,
+                started=started,
+                last_update_loss=loss,
+            )
+
     epoch_window = _authorized_formal_epochs(start_epoch, epochs)
     for epoch in epoch_window:
         plan = loaded.train_sampler.plan_epoch(epoch)
@@ -953,6 +1002,7 @@ def run_formal_training(
             loaded.train_sampler.iter_batches(plan),
             config,
             normalization=normalization,
+            progress_callback=report_progress,
         )
         model, optimizer_state = execution.model, execution.optimizer_state
         validation = evaluate_bcv1_validation(
