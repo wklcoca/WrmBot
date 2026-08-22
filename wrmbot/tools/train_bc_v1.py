@@ -1036,7 +1036,7 @@ def run_formal_training(
                     expected_epoch=epoch,
                     expected_total_updates=normalization.optimizer_updates,
                     expected_sequence_plan_sha256=plan_sha,
-                    expected_run_manifest_sha256=_sha_path(output_dir / "run-manifest.json"),
+                    expected_run_manifest_sha256=_file_sha(output_dir / "run-manifest.json"),
                     expected_provenance=provenance,
                 )
             )
@@ -1060,7 +1060,7 @@ def run_formal_training(
                 next_update=update,
                 total_updates=normalization.optimizer_updates,
                 sequence_plan_sha256=plan_sha,
-                run_manifest_sha256=_sha_path(output_dir / "run-manifest.json"),
+                run_manifest_sha256=_file_sha(output_dir / "run-manifest.json"),
                 provenance=provenance,
                 random_state={"schema": "jax-seed-v1", "seed": config.seed, "key": [0, 0]},
                 model=current_model,
