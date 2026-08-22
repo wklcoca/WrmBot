@@ -34,6 +34,7 @@ from wrmbot.ml.training_v1 import (
     count_epoch_normalization,
     evaluate_bcv1_validation,
     load_opening_sequence_training_run,
+    load_mid_epoch_recovery,
     load_sequence_training_run,
     make_bcv1_optimizer,
     PASS_TYPE_OFFSET,
@@ -42,6 +43,7 @@ from wrmbot.ml.training_v1 import (
     run_bcv1_epoch,
     training_code_fingerprint,
     write_bcv1_generation,
+    write_mid_epoch_recovery,
 )
 from wrmbot.rules import (
     CANDIDATE_RUNTIME_CONTRACT_ID,
@@ -944,22 +946,43 @@ def run_formal_training(
         expected_selection_sha256=provenance["opening_selection_sha256"],
         expected_validation_plan_sha256=provenance["validation_plan_sha256"],
         expected_frame_audit_sha256=provenance["frame_audit_sha256"],
+        inventory_cache_path=inventory_cache_path,
+        expected_inventory_cache_sha256=provenance["inventory_cache_sha256"],
+        expected_inventory_bindings={
+            "b2_generation": provenance["b2_generation"],
+            "b2_generation_tree_sha256": provenance["b2_generation_tree_sha256"],
+            "b2_train_plan_sha256": provenance["train_plan_sha256"],
+            "b2_validation_plan_sha256": provenance["validation_plan_sha256"],
+            "candidate_runtime_contract": CANDIDATE_RUNTIME_CONTRACT_ID,
+        },
     )
     optimizer = make_bcv1_optimizer(config)
+    resumed_generation = None
+    resumed_recovery = False
     if resume:
         initialize_run(output_dir, run_manifest, resume=True)
         latest, _best = resume_generation(output_dir, run_manifest)
-        if latest is None:
-            raise BCV1TrainingError("formal_resume_generation_missing")
-        model, optimizer_state, latest, _best = resume_bcv1_training(
-            output_dir, run_manifest, config
-        )
-        start_epoch = int(latest.state["next_epoch"])
-        global_step = int(latest.state["global_step"])
-        best_loss = float(latest.state["best_validation_loss"])
-        best_epoch = int(latest.state["best_epoch"])
-        without_improvement = int(latest.state["epochs_without_improvement"])
-        history = list(latest.state["history"])
+        if latest is not None:
+            model, optimizer_state, latest, _best = resume_bcv1_training(
+                output_dir, run_manifest, config
+            )
+            resumed_generation = latest
+            start_epoch = int(latest.state["next_epoch"])
+            global_step = int(latest.state["global_step"])
+            best_loss = float(latest.state["best_validation_loss"])
+            best_epoch = int(latest.state["best_epoch"])
+            without_improvement = int(latest.state["epochs_without_improvement"])
+            history = list(latest.state["history"])
+        else:
+            model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
+            optimizer_state = optimizer.init(model)
+            start_epoch = 0
+            global_step = 0
+            best_loss = float("inf")
+            best_epoch = -1
+            without_improvement = 0
+            history = []
+            resumed_recovery = True
     else:
         initialize_run(output_dir, run_manifest, resume=False)
         model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
@@ -995,6 +1018,54 @@ def run_formal_training(
             or normalization.free_action_frames < 1
         ):
             raise BCV1TrainingError("formal_epoch_normalization_mismatch")
+        plan_bytes = plan.to_bytes()
+        plan_sha = sha256(plan_bytes).hexdigest()
+        start_update = 0
+        initial_accumulator = None
+        if resumed_recovery:
+            model, optimizer_state, recovery_state, initial_accumulator, _ = (
+                load_mid_epoch_recovery(
+                    output_dir,
+                    model_template=model,
+                    optimizer_template=optimizer_state,
+                    expected_epoch=epoch,
+                    expected_total_updates=normalization.optimizer_updates,
+                    expected_sequence_plan_sha256=plan_sha,
+                    expected_run_manifest_sha256=_sha_path(output_dir / "run-manifest.json"),
+                    expected_provenance=provenance,
+                )
+            )
+            start_update = int(recovery_state["next_update"])
+            initial_raw_norms = recovery_state["raw_gradient_norms"]
+            initial_clipped_norms = recovery_state["clipped_gradient_norms"]
+            initial_update_norms = recovery_state["update_norms"]
+            initial_clip_count = int(recovery_state["clip_count"])
+        else:
+            initial_raw_norms = ()
+            initial_clipped_norms = ()
+            initial_update_norms = ()
+            initial_clip_count = 0
+
+        def recovery_progress(update: int, current_model: BCV1Model, current_state: Any, sums: Any, raw_norms: tuple[float, ...], clipped_norms: tuple[float, ...], update_norms: tuple[float, ...], clip_count: int) -> None:
+            if update % 128 != 0 or update == normalization.optimizer_updates:
+                return
+            write_mid_epoch_recovery(
+                output_dir,
+                epoch=epoch,
+                next_update=update,
+                total_updates=normalization.optimizer_updates,
+                sequence_plan_sha256=plan_sha,
+                run_manifest_sha256=_sha_path(output_dir / "run-manifest.json"),
+                provenance=provenance,
+                random_state={"schema": "jax-seed-v1", "seed": config.seed, "key": [0, 0]},
+                model=current_model,
+                optimizer_state=current_state,
+                accumulator=sums,
+                raw_gradient_norms=raw_norms,
+                clipped_gradient_norms=clipped_norms,
+                update_norms=update_norms,
+                clip_count=clip_count,
+            )
         execution = run_bcv1_epoch(
             model,
             optimizer,
@@ -1003,6 +1074,13 @@ def run_formal_training(
             config,
             normalization=normalization,
             progress_callback=report_progress,
+            start_update=start_update,
+            initial_accumulator=initial_accumulator,
+            initial_raw_norms=initial_raw_norms,
+            initial_clipped_norms=initial_clipped_norms,
+            initial_update_norms=initial_update_norms,
+            initial_clip_count=initial_clip_count,
+            recovery_callback=recovery_progress,
         )
         model, optimizer_state = execution.model, execution.optimizer_state
         validation = evaluate_bcv1_validation(
@@ -1028,8 +1106,6 @@ def run_formal_training(
                 "validation": validation,
             }
         )
-        plan_bytes = plan.to_bytes()
-        plan_sha = sha256(plan_bytes).hexdigest()
         binding = {
             "opening_generation": provenance["opening_generation"],
             "opening_generation_index_sha256": provenance[

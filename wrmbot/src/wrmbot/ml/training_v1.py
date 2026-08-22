@@ -11,8 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import gc
 import json
+import os
 from pathlib import Path
+import shutil
+import tempfile
 from typing import Any, Callable, Iterable, Mapping
 
 import equinox as eqx
@@ -53,6 +57,17 @@ from .sequence import (
 
 class BCV1TrainingError(ValueError):
     """Raised when training math or masks violate the frozen protocol."""
+
+
+def release_training_temporaries() -> None:
+    """Release host references and JAX executable caches at update boundaries.
+
+    This is resource maintenance only: it runs after an update has been
+    materialized and cannot change model math, optimizer order, or RNG state.
+    """
+
+    jax.clear_caches()
+    gc.collect()
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,8 +379,10 @@ class BCV1TrainingConfig:
                 "atomic_generation": True,
                 "frequency_epochs": 1,
                 "latest_and_best_single_atomic_index": True,
-                "mid_epoch": False,
-                "resume_boundary": "next_epoch_only",
+                "mid_epoch": True,
+                "mid_epoch_frequency_updates": 128,
+                "resume_boundary": "next_unfinished_update",
+                "recovery_outside_generation": True,
                 "resume_requires_exact_provenance": True,
                 "retain_all_generations": True,
             },
@@ -878,6 +895,9 @@ def load_opening_sequence_training_run(
     expected_selection_sha256: str,
     expected_validation_plan_sha256: str,
     expected_frame_audit_sha256: str,
+    inventory_cache_path: str | Path | None = None,
+    expected_inventory_cache_sha256: str | None = None,
+    expected_inventory_bindings: Mapping[str, Any] | None = None,
 ) -> LoadedSequenceTrainingRun:
     """Load the immutable opening plan with the unchanged validation reader."""
 
@@ -926,6 +946,9 @@ def load_opening_sequence_training_run(
         expected_candidate_contract=CANDIDATE_RUNTIME_CONTRACT_ID,
         expected_candidate_contract_sha256=CANDIDATE_RUNTIME_CONTRACT_SHA256,
         batch_size=1,
+        inventory_cache_path=inventory_cache_path,
+        expected_inventory_cache_sha256=expected_inventory_cache_sha256,
+        expected_inventory_bindings=expected_inventory_bindings,
     )
     validation_path = Path(validation_plan_path)
     try:
@@ -995,30 +1018,50 @@ def run_bcv1_epoch(
     *,
     normalization: EpochLossNormalization | None = None,
     progress_callback: Callable[[int, int, float], None] | None = None,
+    start_update: int = 0,
+    initial_accumulator: LossSums | None = None,
+    initial_raw_norms: Iterable[float] = (),
+    initial_clipped_norms: Iterable[float] = (),
+    initial_update_norms: Iterable[float] = (),
+    initial_clip_count: int = 0,
+    recovery_callback: Callable[..., None] | None = None,
 ) -> EpochExecution:
+    if type(start_update) is not int or start_update < 0:
+        raise BCV1TrainingError("invalid_epoch_start_update")
+    if initial_accumulator is not None and not isinstance(initial_accumulator, LossSums):
+        raise BCV1TrainingError("invalid_epoch_accumulator")
     if normalization is None:
         materialized = tuple(batches)
         normalization = count_epoch_normalization(materialized)
         batches = materialized
-    sums: list[LossSums] = []
-    raw_norms: list[float] = []
-    clipped_norms: list[float] = []
-    update_norms: list[float] = []
-    clip_count = 0
-    update_count = 0
+    running_sums = initial_accumulator
+    raw_norms: list[float] = list(initial_raw_norms)
+    clipped_norms: list[float] = list(initial_clipped_norms)
+    update_norms: list[float] = list(initial_update_norms)
+    clip_count = int(initial_clip_count)
+    update_count = start_update
     current = model
     state = optimizer_state
+    remaining_skip = start_update
     for batch in batches:
+        if remaining_skip:
+            remaining_skip -= 1
+            continue
         result = train_bcv1_sequence(
             current, optimizer, state, batch, normalization, config
         )
         current, state = result.model, result.optimizer_state
-        sums.append(result.sums)
+        running_sums = (
+            result.sums
+            if running_sums is None
+            else add_loss_sums((running_sums, result.sums))
+        )
         raw_norms.append(result.raw_gradient_norm)
         clipped_norms.append(result.clipped_gradient_norm)
         update_norms.append(result.update_norm)
         clip_count += int(result.clipped)
         update_count += 1
+        aggregate = running_sums
         if progress_callback is not None:
             update_loss = normalize_update_loss(
                 result.sums,
@@ -1032,9 +1075,18 @@ def run_bcv1_epoch(
                 normalization.optimizer_updates,
                 float(update_loss.total),
             )
+        if recovery_callback is not None:
+            recovery_callback(
+                update_count, current, state, aggregate,
+                tuple(raw_norms), tuple(clipped_norms), tuple(update_norms), clip_count,
+            )
+        if update_count % 16 == 0:
+            release_training_temporaries()
     if update_count != normalization.optimizer_updates:
         raise BCV1TrainingError("optimizer_update_count_mismatch")
-    total_sums = add_loss_sums(sums)
+    if running_sums is None:
+        raise BCV1TrainingError("empty_training_epoch")
+    total_sums = running_sums
     report = normalize_epoch_loss(
         total_sums,
         candidate_weight=config.candidate_weight,
@@ -1055,7 +1107,7 @@ def run_bcv1_epoch(
                 "total": float(report.total),
                 "value": float(report.value),
             },
-            "optimizer_steps": update_count,
+            "optimizer_steps": normalization.optimizer_updates,
             "supervised_frames": normalization.supervised_frames,
             "update_norm_max": max(update_norms),
         },
@@ -1076,6 +1128,186 @@ def load_optimizer_state(path: str | Path, template: Any) -> Any:
     if not _tree_all_finite(result):
         raise BCV1TrainingError("non_finite_optimizer_checkpoint")
     return result
+
+
+MID_EPOCH_RECOVERY_SCHEMA = 1
+
+
+def _loss_sums_to_dict(sums: LossSums) -> dict[str, float]:
+    values = {
+        "candidate": sums.candidate,
+        "free_action": sums.free_action,
+        "value": sums.value,
+        "supervised_frames": sums.supervised_frames,
+        "free_action_frames": sums.free_action_frames,
+    }
+    result: dict[str, float] = {}
+    for key, value in values.items():
+        scalar = float(value)
+        if not np.isfinite(scalar):
+            raise BCV1TrainingError("non_finite_recovery_accumulator")
+        result[key] = scalar
+    return result
+
+
+def _loss_sums_from_dict(value: Mapping[str, Any]) -> LossSums:
+    keys = {"candidate", "free_action", "value", "supervised_frames", "free_action_frames"}
+    if set(value) != keys or any(not isinstance(value[key], (int, float)) for key in keys):
+        raise BCV1TrainingError("invalid_recovery_accumulator")
+    numbers = {key: jnp.asarray(float(value[key])) for key in keys}
+    if not all(bool(jnp.isfinite(item)) for item in numbers.values()):
+        raise BCV1TrainingError("non_finite_recovery_accumulator")
+    return LossSums(**numbers)
+
+
+def _atomic_recovery_json(path: Path, value: Mapping[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    temporary.write_bytes(canonical_json_bytes(dict(value)))
+    with temporary.open("r+b") as handle:
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def _recovery_file_sha(path: Path) -> str:
+    try:
+        return sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise BCV1TrainingError("recovery_file_unavailable") from exc
+
+
+def write_mid_epoch_recovery(
+    output_dir: str | Path,
+    *,
+    epoch: int,
+    next_update: int,
+    total_updates: int,
+    sequence_plan_sha256: str,
+    run_manifest_sha256: str,
+    provenance: Mapping[str, Any],
+    random_state: Mapping[str, Any],
+    model: BCV1Model,
+    optimizer_state: Any,
+    accumulator: LossSums,
+    raw_gradient_norms: Iterable[float] = (),
+    clipped_gradient_norms: Iterable[float] = (),
+    update_norms: Iterable[float] = (),
+    clip_count: int = 0,
+) -> Path:
+    """Atomically publish a resumable mid-epoch state outside generations."""
+    if type(epoch) is not int or epoch < 0 or type(next_update) is not int:
+        raise BCV1TrainingError("invalid_recovery_position")
+    if not 0 < next_update <= total_updates:
+        raise BCV1TrainingError("invalid_recovery_position")
+    for value in (sequence_plan_sha256, run_manifest_sha256):
+        if not isinstance(value, str) or len(value) != 64:
+            raise BCV1TrainingError("invalid_recovery_binding")
+    if not isinstance(provenance, Mapping) or not isinstance(random_state, Mapping):
+        raise BCV1TrainingError("invalid_recovery_provenance")
+    root = Path(output_dir) / "recovery"
+    root.mkdir(parents=True, exist_ok=True)
+    name = f"checkpoint-{next_update:08d}"
+    final = root / name
+    if final.exists():
+        raise BCV1TrainingError("recovery_checkpoint_already_exists")
+    temporary = Path(tempfile.mkdtemp(prefix=f".{name}.tmp-", dir=str(root)))
+    try:
+        eqx.tree_serialise_leaves(str(temporary / "model.eqx"), model)
+        save_optimizer_state(temporary / "optimizer.eqx", optimizer_state)
+        state = {
+            "schema": MID_EPOCH_RECOVERY_SCHEMA,
+            "epoch": epoch,
+            "next_update": next_update,
+            "total_updates": total_updates,
+            "sequence_plan_sha256": sequence_plan_sha256,
+            "run_manifest_sha256": run_manifest_sha256,
+            "provenance": dict(provenance),
+            "random_state": dict(random_state),
+            "accumulator": _loss_sums_to_dict(accumulator),
+            "raw_gradient_norms": [float(value) for value in raw_gradient_norms],
+            "clipped_gradient_norms": [float(value) for value in clipped_gradient_norms],
+            "update_norms": [float(value) for value in update_norms],
+            "clip_count": int(clip_count),
+        }
+        _atomic_recovery_json(temporary / "state.json", state)
+        manifest = {
+            "schema": MID_EPOCH_RECOVERY_SCHEMA,
+            "model_sha256": _recovery_file_sha(temporary / "model.eqx"),
+            "optimizer_sha256": _recovery_file_sha(temporary / "optimizer.eqx"),
+            "state_sha256": _recovery_file_sha(temporary / "state.json"),
+        }
+        _atomic_recovery_json(temporary / "manifest.json", manifest)
+        with (temporary / "manifest.json").open("r+b") as handle:
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, final)
+        pointer = {
+            "schema": MID_EPOCH_RECOVERY_SCHEMA,
+            "checkpoint": name,
+            "manifest_sha256": _recovery_file_sha(final / "manifest.json"),
+        }
+        _atomic_recovery_json(root / "latest.json", pointer)
+        return final
+    except Exception:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+
+
+def load_mid_epoch_recovery(
+    output_dir: str | Path,
+    *,
+    model_template: BCV1Model,
+    optimizer_template: Any,
+    expected_epoch: int,
+    expected_total_updates: int,
+    expected_sequence_plan_sha256: str,
+    expected_run_manifest_sha256: str,
+    expected_provenance: Mapping[str, Any],
+) -> tuple[BCV1Model, Any, dict[str, Any], LossSums, Path]:
+    """Load only a complete, exactly bound recovery point."""
+    root = Path(output_dir) / "recovery"
+    try:
+        pointer = json.loads((root / "latest.json").read_text(encoding="utf-8"))
+        if pointer.get("schema") != MID_EPOCH_RECOVERY_SCHEMA:
+            raise BCV1TrainingError("recovery_schema_mismatch")
+        checkpoint = pointer.get("checkpoint")
+        if not isinstance(checkpoint, str) or Path(checkpoint).name != checkpoint:
+            raise BCV1TrainingError("recovery_checkpoint_invalid")
+        final = root / checkpoint
+        manifest = json.loads((final / "manifest.json").read_text(encoding="utf-8"))
+        if _recovery_file_sha(final / "manifest.json") != pointer.get("manifest_sha256"):
+            raise BCV1TrainingError("recovery_pointer_sha_mismatch")
+        for filename, key in (("model.eqx", "model_sha256"), ("optimizer.eqx", "optimizer_sha256"), ("state.json", "state_sha256")):
+            if _recovery_file_sha(final / filename) != manifest.get(key):
+                raise BCV1TrainingError("recovery_file_sha_mismatch")
+        state = json.loads((final / "state.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BCV1TrainingError("recovery_unavailable") from exc
+    if state.get("schema") != MID_EPOCH_RECOVERY_SCHEMA:
+        raise BCV1TrainingError("recovery_state_schema_mismatch")
+    if state.get("epoch") != expected_epoch or state.get("total_updates") != expected_total_updates:
+        raise BCV1TrainingError("recovery_position_mismatch")
+    if state.get("next_update", 0) <= 0 or state["next_update"] > expected_total_updates:
+        raise BCV1TrainingError("recovery_position_mismatch")
+    if state.get("sequence_plan_sha256") != expected_sequence_plan_sha256 or state.get("run_manifest_sha256") != expected_run_manifest_sha256:
+        raise BCV1TrainingError("recovery_plan_or_manifest_mismatch")
+    if state.get("provenance") != dict(expected_provenance):
+        raise BCV1TrainingError("recovery_provenance_mismatch")
+    try:
+        model = eqx.tree_deserialise_leaves(str(final / "model.eqx"), model_template)
+    except Exception as exc:
+        raise BCV1TrainingError("invalid_recovery_model") from exc
+    optimizer = load_optimizer_state(final / "optimizer.eqx", optimizer_template)
+    if not _tree_all_finite(model):
+        raise BCV1TrainingError("non_finite_recovery_model")
+    for key in ("raw_gradient_norms", "clipped_gradient_norms", "update_norms"):
+        if not isinstance(state.get(key), list) or not all(
+            isinstance(value, (int, float)) and np.isfinite(value) for value in state[key]
+        ):
+            raise BCV1TrainingError("invalid_recovery_metrics")
+    if type(state.get("clip_count")) is not int or state["clip_count"] < 0:
+        raise BCV1TrainingError("invalid_recovery_metrics")
+    return model, optimizer, state, _loss_sums_from_dict(state["accumulator"]), final
 
 
 def training_code_fingerprint(root: str | Path) -> str:

@@ -24,6 +24,9 @@ from wrmbot.ml import (
     run_bcv1_epoch,
     train_bcv1_sequence,
     write_bcv1_generation,
+    write_mid_epoch_recovery,
+    load_mid_epoch_recovery,
+    LossSums,
 )
 
 
@@ -150,6 +153,110 @@ def test_one_complete_sequence_produces_one_optimizer_update() -> None:
     assert execution.metrics["supervised_frames"] == 113
     assert execution.metrics["free_action_frames"] == 5
     assert execution.metrics["gradient_norm_clipped_max"] <= 1.0
+
+
+def test_mid_epoch_recovery_round_trip_is_bound_and_atomic(tmp_path: Path) -> None:
+    config = BCV1TrainingConfig()
+    model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
+    optimizer = make_bcv1_optimizer(config)
+    state = optimizer.init(model)
+    provenance = {"dataset_lock_sha256": "a" * 64, "candidate_runtime_contract_sha256": "b" * 64}
+    run_manifest = {"schema": 1}
+    (tmp_path / "run-manifest.json").write_bytes(__import__("wrmbot.ml.sequence", fromlist=["canonical_json_bytes"]).canonical_json_bytes(run_manifest))
+    run_sha = __import__("hashlib").sha256((tmp_path / "run-manifest.json").read_bytes()).hexdigest()
+    sums = LossSums(*(jnp.asarray(1.0) for _ in range(5)))
+    checkpoint = write_mid_epoch_recovery(
+        tmp_path, epoch=0, next_update=128, total_updates=256,
+        sequence_plan_sha256="c" * 64, run_manifest_sha256=run_sha,
+        provenance=provenance, random_state={"seed": 0}, model=model,
+        optimizer_state=state, accumulator=sums,
+    )
+    assert checkpoint.name == "checkpoint-00000128"
+    assert (tmp_path / "recovery" / "latest.json").is_file()
+    restored = load_mid_epoch_recovery(
+        tmp_path, model_template=model, optimizer_template=state,
+        expected_epoch=0, expected_total_updates=256,
+        expected_sequence_plan_sha256="c" * 64, expected_run_manifest_sha256=run_sha,
+        expected_provenance=provenance,
+    )
+    assert restored[2]["next_update"] == 128
+    assert all(float(getattr(restored[3], key)) == 1.0 for key in (
+        "candidate", "free_action", "value", "supervised_frames", "free_action_frames"
+    ))
+    altered = dict(provenance, dataset_lock_sha256="d" * 64)
+    with pytest.raises(BCV1TrainingError, match="recovery_provenance_mismatch"):
+        load_mid_epoch_recovery(
+            tmp_path, model_template=model, optimizer_template=state,
+            expected_epoch=0, expected_total_updates=256,
+            expected_sequence_plan_sha256="c" * 64, expected_run_manifest_sha256=run_sha,
+            expected_provenance=altered,
+        )
+
+
+def test_mid_epoch_resume_matches_uninterrupted_fixture(tmp_path: Path) -> None:
+    train, _ = TOOL.synthetic_batches()
+    config = BCV1TrainingConfig()
+    normalization = count_epoch_normalization(train)
+    optimizer = make_bcv1_optimizer(config)
+    initial = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
+    initial_state = optimizer.init(initial)
+    control = run_bcv1_epoch(initial, optimizer, initial_state, train, config, normalization=normalization)
+
+    interrupted_root = tmp_path / "interrupted"
+    interrupted_root.mkdir()
+    manifest = {"schema": 1}
+    (interrupted_root / "run-manifest.json").write_bytes(
+        __import__("wrmbot.ml.sequence", fromlist=["canonical_json_bytes"]).canonical_json_bytes(manifest)
+    )
+    run_sha = __import__("hashlib").sha256((interrupted_root / "run-manifest.json").read_bytes()).hexdigest()
+    provenance = {"dataset_lock_sha256": "a" * 64}
+    captured = {}
+
+    class Interrupted(RuntimeError):
+        pass
+
+    def checkpoint(update, model, state, sums, raw_norms, clipped_norms, update_norms, clip_count):
+        if update == 2:
+            write_mid_epoch_recovery(
+                interrupted_root, epoch=0, next_update=update,
+                total_updates=normalization.optimizer_updates,
+                sequence_plan_sha256="c" * 64, run_manifest_sha256=run_sha,
+                provenance=provenance, random_state={"seed": 0}, model=model,
+                optimizer_state=state, accumulator=sums,
+                raw_gradient_norms=raw_norms,
+                clipped_gradient_norms=clipped_norms,
+                update_norms=update_norms,
+                clip_count=clip_count,
+            )
+            raise Interrupted()
+
+    with pytest.raises(Interrupted):
+        run_bcv1_epoch(
+            initial, optimizer, initial_state, train, config,
+            normalization=normalization, recovery_callback=checkpoint,
+        )
+    model, state, recovery_state, accumulator, _ = load_mid_epoch_recovery(
+        interrupted_root, model_template=initial, optimizer_template=initial_state,
+        expected_epoch=0, expected_total_updates=normalization.optimizer_updates,
+        expected_sequence_plan_sha256="c" * 64, expected_run_manifest_sha256=run_sha,
+        expected_provenance=provenance,
+    )
+    resumed = run_bcv1_epoch(
+        model, optimizer, state, train, config, normalization=normalization,
+        start_update=int(recovery_state["next_update"]), initial_accumulator=accumulator,
+        initial_raw_norms=recovery_state["raw_gradient_norms"],
+        initial_clipped_norms=recovery_state["clipped_gradient_norms"],
+        initial_update_norms=recovery_state["update_norms"],
+        initial_clip_count=recovery_state["clip_count"],
+    )
+    assert resumed.metrics == control.metrics
+    for field in ("candidate", "free_action", "value", "supervised_frames", "free_action_frames"):
+        assert float(getattr(resumed.loss_sums, field)) == pytest.approx(float(getattr(control.loss_sums, field)))
+    for left, right in zip(
+        jax.tree_util.tree_leaves(eqx.filter(resumed.model, eqx.is_array)),
+        jax.tree_util.tree_leaves(eqx.filter(control.model, eqx.is_array)),
+    ):
+        assert float(jnp.max(jnp.abs(left - right))) == 0.0
 
 
 def test_epoch_progress_callback_reports_each_completed_update() -> None:

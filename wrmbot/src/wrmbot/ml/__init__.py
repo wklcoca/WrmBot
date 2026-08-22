@@ -104,6 +104,8 @@ from .training_v1 import (
     normalize_update_loss,
     resume_bcv1_training,
     run_bcv1_epoch,
+    load_mid_epoch_recovery,
+    write_mid_epoch_recovery,
     save_optimizer_state,
     supervised_source_counts,
     train_bcv1_sequence,
@@ -144,6 +146,7 @@ __all__ = [
     "load_sequence_training_run", "make_bcv1_optimizer",
     "load_opening_sequence_training_run",
     "resume_bcv1_training", "run_bcv1_epoch", "save_optimizer_state",
+    "load_mid_epoch_recovery", "write_mid_epoch_recovery",
     "train_bcv1_sequence", "training_code_fingerprint",
     "validate_loss_masks", "write_bcv1_generation",
 ]

@@ -435,6 +435,10 @@ class _SequenceInventory:
         evaluation_slice: str,
         expected_frame_audit_sha256: str,
         samples_per_epoch: int | None = None,
+        inventory_cache_path: str | Path | None = None,
+        expected_inventory_cache_sha256: str | None = None,
+        expected_inventory_bindings: Mapping[str, Any] | None = None,
+        expected_candidate_contract_sha256: str | None = None,
     ) -> None:
         if evaluation_slice not in (REPLAY_TRAIN, REPLAY_VALIDATION):
             raise DatasetLockError("sequence_slice_not_authorized")
@@ -508,6 +512,20 @@ class _SequenceInventory:
             if not isinstance(shard, str) or not shard:
                 raise DatasetLockError("invalid_sequence_perspective")
             allowed_paths.append(self.labels / shard)
+
+        if inventory_cache_path is not None:
+            if evaluation_slice != REPLAY_TRAIN:
+                raise DatasetLockError("inventory_cache_validation_forbidden")
+            self._initialize_from_cache(
+                Path(inventory_cache_path),
+                expected_inventory_cache_sha256,
+                expected_candidate_contract_sha256,
+                expected_inventory_bindings,
+                entries,
+                by_key,
+                audit,
+            )
+            return
         self._opener = _RestrictedShardOpener(self.labels, allowed_paths)
 
         perspectives: list[SequencePerspective] = []
@@ -567,6 +585,140 @@ class _SequenceInventory:
         self.perspectives = tuple(perspectives)
         self.excluded_perspectives = tuple(sorted(excluded, key=lambda item: item.key))
         self.by_key = {item.key: item for item in self.perspectives}
+
+    def _initialize_from_cache(
+        self,
+        cache_path: Path,
+        expected_cache_sha256: str | None,
+        expected_candidate_contract_sha256: str | None,
+        expected_inventory_bindings: Mapping[str, Any] | None,
+        entries: list[tuple[tuple[str, int, str], dict[str, Any], EvaluationAssignment]],
+        assignments: Mapping[tuple[str, int, str], EvaluationAssignment],
+        audit: Mapping[tuple[str, int, str], Mapping[int, str]],
+    ) -> None:
+        """Load only a cold-validated, provenance-bound inventory cache.
+
+        The cache is never a fallback: malformed bindings or any shard drift
+        reject the run before a sample can be opened.
+        """
+        try:
+            raw = cache_path.read_bytes()
+            value = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise DatasetLockError("inventory_cache_unavailable") from exc
+        if raw != canonical_json_bytes(value) or value.get("schema") != "inventory-cache-v1":
+            raise DatasetLockError("inventory_cache_schema_mismatch")
+        cache_sha = sha256(raw).hexdigest()
+        if expected_cache_sha256 is None or cache_sha != expected_cache_sha256.lower():
+            raise DatasetLockError("inventory_cache_sha256_mismatch")
+        bindings = value.get("bindings")
+        if not isinstance(bindings, Mapping):
+            raise DatasetLockError("inventory_cache_bindings_missing")
+        expected_bindings = {
+            "dataset_lock_sha256": self.dataset_lock_sha256,
+            "labels_manifest_sha256": self.labels_manifest_sha256,
+            "frame_audit_sha256": self.frame_audit_sha256,
+        }
+        if expected_candidate_contract_sha256 is not None:
+            expected_bindings["candidate_runtime_contract_sha256"] = expected_candidate_contract_sha256.lower()
+        if expected_inventory_bindings is not None:
+            for key, expected in expected_inventory_bindings.items():
+                if not isinstance(key, str) or not isinstance(expected, (str, int, float, bool)):
+                    raise DatasetLockError("inventory_cache_expected_binding_invalid")
+                expected_bindings[key] = expected
+        for key, expected in expected_bindings.items():
+            if bindings.get(key) != expected:
+                raise DatasetLockError(f"inventory_cache_{key}_mismatch")
+        code_fingerprint = bindings.get("code_fingerprint")
+        if not isinstance(code_fingerprint, str) or len(code_fingerprint) != 64:
+            raise DatasetLockError("inventory_cache_code_fingerprint_missing")
+
+        shard_rows = value.get("shards")
+        if not isinstance(shard_rows, list) or not shard_rows:
+            raise DatasetLockError("inventory_cache_shards_missing")
+        shard_by_path: dict[str, Mapping[str, Any]] = {}
+        for row in shard_rows:
+            if not isinstance(row, Mapping) or not isinstance(row.get("path"), str):
+                raise DatasetLockError("inventory_cache_shard_record_invalid")
+            path_name = row["path"]
+            if path_name in shard_by_path:
+                raise DatasetLockError("inventory_cache_duplicate_shard")
+            path = (self.labels / path_name).resolve()
+            if self.labels.resolve() not in path.parents:
+                raise DatasetLockError("inventory_cache_shard_path_forbidden")
+            try:
+                stat = path.stat()
+                digest = sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise DatasetLockError("inventory_cache_shard_unavailable") from exc
+            if (
+                stat.st_size != row.get("bytes")
+                or stat.st_ctime_ns != row.get("ctime_ns")
+                or stat.st_mtime_ns != row.get("mtime_ns")
+                or digest != row.get("sha256")
+            ):
+                raise DatasetLockError("inventory_cache_shard_binding_mismatch")
+            shard_by_path[path_name] = row
+
+        entry_by_key = {key: (entry, assignment) for key, entry, assignment in entries}
+        cache_rows = value.get("perspectives")
+        if not isinstance(cache_rows, list):
+            raise DatasetLockError("inventory_cache_perspectives_missing")
+        seen: set[tuple[str, int, str]] = set()
+        perspectives: list[SequencePerspective] = []
+        excluded: list[ExcludedSequencePerspective] = []
+        for row in cache_rows:
+            if not isinstance(row, Mapping) or not isinstance(row.get("key"), list) or len(row["key"]) != 3:
+                raise DatasetLockError("inventory_cache_perspective_invalid")
+            key = tuple(row["key"])
+            if key in seen:
+                raise DatasetLockError("inventory_cache_duplicate_perspective")
+            seen.add(key)
+            entry_assignment = entry_by_key.get(key)
+            if entry_assignment is None:
+                raise DatasetLockError("inventory_cache_non_train_perspective")
+            entry, assignment = entry_assignment
+            shard = row.get("shard")
+            frames = row.get("frames")
+            if not isinstance(shard, str) or type(frames) is not int or frames != entry.get("frames"):
+                raise DatasetLockError("inventory_cache_perspective_binding_mismatch")
+            if shard not in shard_by_path or shard != entry.get("shard"):
+                raise DatasetLockError("inventory_cache_perspective_shard_mismatch")
+            reasons = audit.get(key, {})
+            history = tuple(sorted(index for index, reason in reasons.items() if reason in HISTORY_ONLY_REASONS))
+            excluded_reason = row.get("excluded_reason")
+            if excluded_reason is not None:
+                if excluded_reason not in WHOLE_PERSPECTIVE_REASONS or row.get("valid_loss_frames") != 0:
+                    raise DatasetLockError("inventory_cache_excluded_summary_mismatch")
+                excluded.append(ExcludedSequencePerspective(key, frames, "sequence_board_exceeds_24x24"))
+                continue
+            shape = row.get("board_shape")
+            if not isinstance(shape, list) or len(shape) != 2 or any(type(item) is not int for item in shape):
+                raise DatasetLockError("inventory_cache_board_shape_missing")
+            valid = tuple(index for index in range(frames) if index not in set(history))
+            if row.get("records") != frames or row.get("valid_loss_frames") != len(valid):
+                raise DatasetLockError("inventory_cache_semantic_summary_mismatch")
+            perspectives.append(SequencePerspective(
+                assignment=assignment,
+                shard=shard,
+                physical_frames=frames,
+                valid_loss_indices=valid,
+                history_only_indices=history,
+                board_shape=(shape[0], shape[1]),
+            ))
+        expected_keys = set(entry_by_key)
+        if seen != expected_keys:
+            raise DatasetLockError("inventory_cache_perspective_set_mismatch")
+        if len(perspectives) != 1_065:
+            raise DatasetLockError("inventory_cache_perspective_count_mismatch")
+        self._opener = _RestrictedShardOpener(
+            self.labels,
+            [self.labels / row["path"] for row in shard_rows],
+        )
+        self.perspectives = tuple(sorted(perspectives, key=lambda item: item.key))
+        self.excluded_perspectives = tuple(sorted(excluded, key=lambda item: item.key))
+        self.by_key = {item.key: item for item in self.perspectives}
+        self.inventory_cache_sha256 = cache_sha
 
     def _read_and_validate_shard(
         self,
@@ -890,6 +1042,9 @@ class OpeningSequenceTrainingSampler:
         expected_candidate_contract: str,
         expected_candidate_contract_sha256: str,
         batch_size: int = 1,
+        inventory_cache_path: str | Path | None = None,
+        expected_inventory_cache_sha256: str | None = None,
+        expected_inventory_bindings: Mapping[str, Any] | None = None,
     ) -> None:
         if type(batch_size) is not int or batch_size != 1:
             raise ValueError("opening_sampler_requires_lane_one")
@@ -929,6 +1084,10 @@ class OpeningSequenceTrainingSampler:
             evaluation_slice=REPLAY_TRAIN,
             expected_frame_audit_sha256=expected_frame_audit_sha256,
             samples_per_epoch=85_440,
+            inventory_cache_path=inventory_cache_path,
+            expected_inventory_cache_sha256=expected_inventory_cache_sha256,
+            expected_inventory_bindings=expected_inventory_bindings,
+            expected_candidate_contract_sha256=expected_candidate_contract_sha256,
         )
         self.lock = self.inventory.lock
         self.plan_value = value
