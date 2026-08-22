@@ -38,7 +38,9 @@ SEQUENCE_SAMPLE_SCHEMA = "bcv1-sequence-sample-v1"
 SEQUENCE_SAMPLE_SCHEMA_V2 = "bcv1-sequence-sample-v2"
 SEQUENCE_RNG_SCHEMA = "sha256-counter-v1"
 HISTORY_ONLY_REASONS = frozenset({"teacher_action_outside_mask"})
-WHOLE_PERSPECTIVE_REASONS = frozenset({"unsupported_board_size"})
+WHOLE_PERSPECTIVE_REASONS = frozenset(
+    {"unsupported_board_size", "sequence_board_exceeds_24x24"}
+)
 
 
 def canonical_json_bytes(value: Any) -> bytes:
