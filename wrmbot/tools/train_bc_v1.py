@@ -405,6 +405,214 @@ def _file_sha(path: Path) -> str:
         raise BCV1TrainingError("missing_formal_training_input") from exc
 
 
+def _read_canonical_mapping(path: Path, reason: str) -> dict[str, Any]:
+    """Read a canonical JSON mapping without accepting silent rewrites."""
+
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BCV1TrainingError(reason) from exc
+    if not isinstance(value, dict) or raw != canonical_json_bytes(value):
+        raise BCV1TrainingError(reason)
+    return value
+
+
+def _config_without_checkpoint(value: Any) -> Any:
+    """Return the semantic training config, excluding persistence policy."""
+
+    if not isinstance(value, dict):
+        return value
+    result = json.loads(json.dumps(value))
+    result.pop("checkpoint", None)
+    return result
+
+
+_INITIAL_GENERATION_IMMUTABLE_FIELDS = (
+    "b2_generation",
+    "b2_generation_index_sha256",
+    "b2_generation_tree_sha256",
+    "candidate_runtime_contract",
+    "candidate_runtime_contract_sha256",
+    "contract_attestation_sha256",
+    "dataset_lock_sha256",
+    "frame_audit_sha256",
+    "inventory_cache_sha256",
+    "labels_manifest_sha256",
+    "opening_generation",
+    "opening_generation_index_sha256",
+    "opening_generation_manifest_sha256",
+    "opening_generation_run_manifest_sha256",
+    "opening_selection_sha256",
+    "private_commit",
+    "sampling_protocol",
+    "sampling_protocol_sha256",
+    "train_plan_sha256",
+    "validation_plan_sha256",
+)
+
+
+def _load_initial_generation(
+    source_run: Path,
+    *,
+    expected_run_manifest: dict[str, Any],
+    config: BCV1TrainingConfig,
+) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
+    """Load a completed epoch-0 run for a strict epoch-1 continuation.
+
+    The source run is never modified.  Its canonical manifest and complete
+    generation are checked before model/optimizer deserialisation.  Public
+    commit and trainer fingerprint are intentionally recorded as historical
+    values; all data, sampling, candidate, and training-semantic bindings
+    must match the new run.
+    """
+
+    source_run = Path(source_run)
+    source_manifest_path = source_run / "run-manifest.json"
+    source_manifest = _read_canonical_mapping(
+        source_manifest_path, "initial_run_manifest_invalid"
+    )
+    if not source_manifest.get("formal") or source_manifest.get("synthetic"):
+        raise BCV1TrainingError("initial_run_must_be_formal")
+    if source_manifest.get("model") != "BC-v1":
+        raise BCV1TrainingError("initial_run_model_mismatch")
+    if expected_run_manifest.get("formal"):
+        for key in _INITIAL_GENERATION_IMMUTABLE_FIELDS:
+            if source_manifest.get(key) != expected_run_manifest.get(key):
+                raise BCV1TrainingError(
+                    f"initial_run_{key}_mismatch"
+                )
+        if _config_without_checkpoint(source_manifest.get("config")) != _config_without_checkpoint(
+            expected_run_manifest.get("config")
+        ):
+            raise BCV1TrainingError("initial_run_training_config_mismatch")
+
+    # resume_bcv1_training performs the generation index, all file SHA, run
+    # manifest binding, model finite, and optimizer finite checks.
+    try:
+        model, optimizer_state, latest, best = resume_bcv1_training(
+            source_run, source_manifest, config
+        )
+    except (BCV1TrainingError, GenerationError) as exc:
+        raise BCV1TrainingError("initial_generation_invalid") from exc
+    if latest is None or best is None:
+        raise BCV1TrainingError("initial_generation_missing")
+    if best.name != latest.name:
+        raise BCV1TrainingError("initial_generation_best_mismatch")
+    state = latest.state
+    if (
+        state.get("schema") != 2
+        or state.get("epoch") != 0
+        or state.get("next_epoch") != 1
+        or state.get("global_step") != 1_065
+        or state.get("optimizer_step") != 1_065
+        or state.get("sequence_plan_sha256")
+        != _file_sha(latest.root / "sequence-plan.json")
+    ):
+        raise BCV1TrainingError("initial_generation_epoch_boundary_mismatch")
+    if not all(
+        bool(value)
+        for value in state.get("finite_checks", {}).values()
+    ):
+        raise BCV1TrainingError("initial_generation_non_finite")
+    binding = state.get("generation_binding")
+    if not isinstance(binding, dict):
+        raise BCV1TrainingError("initial_generation_binding_missing")
+    for key in (
+        "candidate_runtime_contract",
+        "candidate_runtime_contract_sha256",
+        "dataset_lock_sha256",
+        "opening_generation",
+        "opening_generation_index_sha256",
+        "opening_generation_manifest_sha256",
+        "sampling_protocol",
+        "sampling_protocol_sha256",
+    ):
+        if binding.get(key) != expected_run_manifest.get(key):
+            raise BCV1TrainingError(f"initial_generation_binding_{key}_mismatch")
+    return (
+        model,
+        optimizer_state,
+        latest,
+        best,
+        {
+            "schema": "bcv1-epoch-continuation-v1",
+            "source_generation": latest.name,
+            "source_generation_manifest_sha256": _file_sha(
+                latest.root / "generation-manifest.json"
+            ),
+            "source_model_sha256": _file_sha(latest.root / "model.eqx"),
+            "source_optimizer_sha256": _file_sha(latest.root / "optimizer.eqx"),
+            "source_state_sha256": _file_sha(latest.root / "training-state.json"),
+            "source_sequence_plan_sha256": _file_sha(
+                latest.root / "sequence-plan.json"
+            ),
+            "source_run_manifest_sha256": _file_sha(source_manifest_path),
+            "source_epoch": int(state["epoch"]),
+            "source_next_epoch": int(state["next_epoch"]),
+            "source_global_step": int(state["global_step"]),
+            "source_public_commit": source_manifest.get("public_commit"),
+            "source_trainer_code_fingerprint": source_manifest.get(
+                "trainer_code_fingerprint"
+            ),
+            "source_training_config_fingerprint": source_manifest.get(
+                "training_config_fingerprint"
+            ),
+        },
+    )
+
+
+def _attach_initial_generation_binding(
+    run_manifest: dict[str, Any], binding: dict[str, Any]
+) -> dict[str, Any]:
+    """Bind a source generation and refingerprint the new run manifest."""
+
+    result = dict(run_manifest)
+    result["initial_generation_binding"] = dict(binding)
+    result.pop("training_config_fingerprint", None)
+    result["training_config_fingerprint"] = sha256(
+        canonical_json_bytes(result)
+    ).hexdigest()
+    return result
+
+
+def _bootstrap_initial_generation(
+    output_dir: Path,
+    *,
+    source_generation: Any,
+    model: BCV1Model,
+    optimizer_state: Any,
+    run_manifest: dict[str, Any],
+) -> None:
+    """Materialize a re-bound epoch-0 baseline in the new run.
+
+    A fresh run cannot point its best-generation index at a generation whose
+    state is bound to the old run-manifest SHA.  The source files remain
+    untouched; this atomic baseline copy preserves the epoch-0 best metric so
+    an epoch-1 non-improvement cannot silently make a worse model the best.
+    """
+
+    state = dict(source_generation.state)
+    state["run_manifest_sha256"] = _file_sha(output_dir / "run-manifest.json")
+    state["trainer_code_fingerprint"] = run_manifest["trainer_code_fingerprint"]
+    state["training_config_fingerprint"] = run_manifest[
+        "training_config_fingerprint"
+    ]
+    try:
+        sequence_plan_bytes = (source_generation.root / "sequence-plan.json").read_bytes()
+    except OSError as exc:
+        raise BCV1TrainingError("initial_generation_plan_unavailable") from exc
+    write_bcv1_generation(
+        output_dir,
+        epoch=0,
+        model=model,
+        optimizer_state=optimizer_state,
+        state=state,
+        sequence_plan_bytes=sequence_plan_bytes,
+        is_best=True,
+    )
+
+
 def _authorized_formal_epochs(start_epoch: int, epochs: int) -> range:
     """Return the explicitly authorized formal epoch window.
 
@@ -613,6 +821,7 @@ def _tree_sha(path: Path) -> str:
 def _write_epoch0_evidence(
     output_dir: Path,
     *,
+    epoch: int,
     model: BCV1Model,
     loaded: Any,
     train_plan: Any,
@@ -641,7 +850,7 @@ def _write_epoch0_evidence(
     generation_root = latest.root
     evidence = {
         "schema": "bcv1-epoch0-analysis-evidence-v1",
-        "epoch": 0,
+        "epoch": epoch,
         "provenance": {
             "dataset_lock_sha256": run_manifest["dataset_lock_sha256"],
             "candidate_contract_sha256": run_manifest["candidate_runtime_contract_sha256"],
@@ -716,7 +925,7 @@ def _write_epoch0_evidence(
         },
         "rows": train_rows + validation_rows,
     }
-    path = output_dir / "epoch0-evidence.json"
+    path = output_dir / f"epoch{epoch}-evidence.json"
     path.write_bytes(canonical_json_bytes(evidence))
     return path
 
@@ -890,11 +1099,14 @@ def run_formal_training(
     provenance: dict[str, Any],
     epochs: int = 1,
     resume: bool = False,
+    initial_run: Path | None = None,
 ) -> dict[str, Any]:
     """Run exactly the explicitly authorized formal epoch window."""
 
     if epochs != 1:
         raise BCV1TrainingError("formal_epoch_override_forbidden")
+    if resume and initial_run is not None:
+        raise BCV1TrainingError("formal_resume_and_initial_run_are_mutually_exclusive")
     started = time.perf_counter()
     if not resume and output_dir.exists():
         raise BCV1TrainingError("formal_output_directory_must_be_absent")
@@ -916,6 +1128,16 @@ def run_formal_training(
         inventory_cache_path=inventory_cache_path,
         provenance=provenance,
     )
+    initial_loaded = None
+    if initial_run is not None:
+        if Path(initial_run).resolve() == output_dir.resolve():
+            raise BCV1TrainingError("initial_run_must_be_distinct_output")
+        initial_loaded = _load_initial_generation(
+            Path(initial_run), expected_run_manifest=run_manifest, config=config
+        )
+        run_manifest = _attach_initial_generation_binding(
+            run_manifest, initial_loaded[4]
+        )
     loaded = load_opening_sequence_training_run(
         labels=labels,
         dataset_lock=dataset_lock,
@@ -964,7 +1186,25 @@ def run_formal_training(
     optimizer = make_bcv1_optimizer(config)
     resumed_generation = None
     resumed_recovery = False
-    if resume:
+    if initial_loaded is not None:
+        model, optimizer_state, resumed_generation, _best = initial_loaded[:4]
+        start_epoch = int(resumed_generation.state["next_epoch"])
+        global_step = int(resumed_generation.state["global_step"])
+        best_loss = float(resumed_generation.state["best_validation_loss"])
+        best_epoch = int(resumed_generation.state["best_epoch"])
+        without_improvement = int(
+            resumed_generation.state["epochs_without_improvement"]
+        )
+        history = list(resumed_generation.state["history"])
+        initialize_run(output_dir, run_manifest, resume=False)
+        _bootstrap_initial_generation(
+            output_dir,
+            source_generation=resumed_generation,
+            model=model,
+            optimizer_state=optimizer_state,
+            run_manifest=run_manifest,
+        )
+    elif resume:
         initialize_run(output_dir, run_manifest, resume=True)
         latest, _best = resume_generation(output_dir, run_manifest)
         if latest is not None:
@@ -979,6 +1219,8 @@ def run_formal_training(
             without_improvement = int(latest.state["epochs_without_improvement"])
             history = list(latest.state["history"])
         else:
+            if not (output_dir / "recovery" / "latest.json").is_file():
+                raise BCV1TrainingError("resume_generation_missing")
             model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
             optimizer_state = optimizer.init(model)
             start_epoch = 0
@@ -1191,9 +1433,10 @@ def run_formal_training(
     history_item = history[-1]
     evidence_path = _write_epoch0_evidence(
         output_dir,
+        epoch=epoch,
         model=model,
         loaded=loaded,
-        train_plan=loaded.train_sampler.plan_epoch(0),
+        train_plan=loaded.train_sampler.plan_epoch(epoch),
         validation_plan=loaded.validation_plan,
         run_manifest=run_manifest,
         latest=latest,
@@ -1222,8 +1465,11 @@ def run_formal_training(
         "formal": True,
         "global_step": global_step,
         "latest_generation": latest.name,
-        "epoch_completed": 0,
+        "epoch_completed": int(latest.state["epoch"]),
+        # Epoch 1 remains an explicit user-authorized boundary; completing a
+        # continuation never implicitly authorizes a later epoch.
         "epoch_1_eligible": False,
+        "epoch_evidence_path": evidence_path.name,
         "epoch0_evidence_path": evidence_path.name,
         "elapsed_seconds": elapsed_seconds,
         "peak_working_set_bytes": _process_peak_working_set_bytes(),
@@ -1275,6 +1521,11 @@ def main() -> int:
     parser.add_argument("--attestation", type=Path)
     parser.add_argument("--inventory-cache", type=Path)
     parser.add_argument("--provenance", type=Path)
+    parser.add_argument(
+        "--initial-run",
+        type=Path,
+        help="read-only completed epoch-0 run used for strict epoch-1 migration",
+    )
     args = parser.parse_args()
     try:
         formal_values = (
@@ -1287,6 +1538,10 @@ def main() -> int:
                 raise BCV1TrainingError("missing_formal_training_argument")
             if args.epochs != 1:
                 raise BCV1TrainingError("formal_epoch_override_forbidden")
+            if args.resume and args.initial_run is not None:
+                raise BCV1TrainingError(
+                    "formal_resume_and_initial_run_are_mutually_exclusive"
+                )
             try:
                 provenance = json.loads(
                     args.provenance.read_text(encoding="utf-8")
@@ -1307,10 +1562,13 @@ def main() -> int:
                 repository_root=args.repository_root,
                 provenance=provenance,
                 resume=args.resume,
+                initial_run=args.initial_run,
             )
         else:
             if any(value is not None for value in formal_values):
                 raise BCV1TrainingError("formal_arguments_require_formal_mode")
+            if args.initial_run is not None:
+                raise BCV1TrainingError("initial_run_requires_formal_mode")
             result = run_synthetic_smoke(
                 args.output_dir,
                 repository_root=args.repository_root,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
@@ -28,6 +29,7 @@ from wrmbot.ml import (
     load_mid_epoch_recovery,
     LossSums,
 )
+from wrmbot.ml.sequence import canonical_json_bytes
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +76,156 @@ def test_formal_epoch_window_cannot_enter_epoch_one() -> None:
         TOOL._authorized_formal_epochs(0, 2)
     with pytest.raises(BCV1TrainingError, match="formal_epoch_not_authorized"):
         TOOL._authorized_formal_epochs(2, 1)
+
+
+def _formal_continuation_fixture(tmp_path: Path) -> tuple[Path, dict, dict]:
+    """Create a tiny formal-shaped epoch-0 run without opening data shards."""
+
+    digest = sha256(b"formal-continuation-fixture").hexdigest()
+    synthetic_dataset = sha256(b"bcv1-c1-synthetic-dataset\n").hexdigest()
+    provenance = {
+        "b2_generation": "plan-generation-fixture",
+        "b2_generation_index_sha256": digest,
+        "b2_generation_tree_sha256": digest,
+        "dataset_lock_sha256": synthetic_dataset,
+        "frame_audit_sha256": digest,
+        "labels_manifest_sha256": digest,
+        "public_commit": "1" * 40,
+        "sampling_protocol": TOOL.BCV1_SEQUENCE_SAMPLING_V2.protocol_id,
+        "sampling_protocol_sha256": TOOL.BCV1_SEQUENCE_SAMPLING_V2.fingerprint,
+        "train_plan_sha256": digest,
+        "trainer_code_fingerprint": TOOL.training_code_fingerprint(ROOT),
+        "validation_plan_sha256": digest,
+        "private_commit": "2" * 40,
+        "opening_generation": "opening-generation-fixture",
+        "opening_generation_index_sha256": digest,
+        "opening_generation_manifest_sha256": digest,
+        "opening_generation_run_manifest_sha256": digest,
+        "opening_selection_sha256": digest,
+        "contract_attestation_sha256": digest,
+        "inventory_cache_sha256": digest,
+    }
+    current = TOOL.build_training_run_manifest(
+        config=BCV1TrainingConfig(), provenance=provenance,
+        formal=True, synthetic=False,
+    )
+    source = json.loads(json.dumps(current))
+    source["config"]["checkpoint"] = {
+        "atomic_generation": True,
+        "frequency_epochs": 1,
+        "latest_and_best_single_atomic_index": True,
+        "mid_epoch": False,
+        "resume_boundary": "next_epoch_only",
+        "resume_requires_exact_provenance": True,
+        "retain_all_generations": True,
+    }
+    source.pop("training_config_fingerprint", None)
+    source["training_config_fingerprint"] = sha256(
+        canonical_json_bytes(source)
+    ).hexdigest()
+    root = tmp_path / "source"
+    initialize_run(root, source, resume=False)
+    train_batches, _validation_batches = TOOL.synthetic_batches()
+    plan = TOOL._synthetic_plan(0, train_batches)
+    plan_sha = sha256(plan).hexdigest()
+    model = BCV1Model(hidden=32, key=jax.random.PRNGKey(0))
+    optimizer_state = make_bcv1_optimizer(BCV1TrainingConfig()).init(model)
+    binding = {
+        "candidate_runtime_contract": source["candidate_runtime_contract"],
+        "candidate_runtime_contract_sha256": source["candidate_runtime_contract_sha256"],
+        "dataset_lock_sha256": source["dataset_lock_sha256"],
+        "opening_generation": source["opening_generation"],
+        "opening_generation_index_sha256": source["opening_generation_index_sha256"],
+        "opening_generation_manifest_sha256": source["opening_generation_manifest_sha256"],
+        "sampling_protocol": source["sampling_protocol"],
+        "sampling_protocol_sha256": source["sampling_protocol_sha256"],
+        "train_plan_sha256": plan_sha,
+    }
+    state = {
+        "best_epoch": 0,
+        "best_validation_loss": 1.0,
+        "epoch": 0,
+        "epochs_without_improvement": 0,
+        "finite_checks": {
+            "gradients": True, "inputs": True, "losses": True,
+            "optimizer": True, "parameters": True, "validation": True,
+        },
+        "generation_binding": binding,
+        "global_step": 1_065,
+        "history": [],
+        "next_epoch": 1,
+        "optimizer_step": 1_065,
+        "run_manifest_sha256": sha256(
+            (root / "run-manifest.json").read_bytes()
+        ).hexdigest(),
+        "schema": 2,
+        "sequence_plan_sha256": plan_sha,
+        "trainer_code_fingerprint": source["trainer_code_fingerprint"],
+        "training_config_fingerprint": source["training_config_fingerprint"],
+    }
+    TOOL.write_bcv1_generation(
+        root, epoch=0, model=model, optimizer_state=optimizer_state,
+        state=state, sequence_plan_bytes=plan, is_best=True,
+    )
+    return root, current, source
+
+
+def test_strict_initial_generation_migration_binds_source_and_rejects_tamper(
+    tmp_path: Path,
+) -> None:
+    source_root, current, source = _formal_continuation_fixture(tmp_path)
+    loaded = TOOL._load_initial_generation(
+        source_root, expected_run_manifest=current,
+        config=BCV1TrainingConfig(),
+    )
+    assert loaded[2].state["epoch"] == 0
+    assert loaded[2].state["next_epoch"] == 1
+    assert loaded[2].state["global_step"] == 1_065
+    assert loaded[4]["schema"] == "bcv1-epoch-continuation-v1"
+    assert loaded[4]["source_run_manifest_sha256"] == sha256(
+        (source_root / "run-manifest.json").read_bytes()
+    ).hexdigest()
+
+    new_root = tmp_path / "continuation"
+    continuation_manifest = TOOL._attach_initial_generation_binding(
+        current, loaded[4]
+    )
+    initialize_run(new_root, continuation_manifest, resume=False)
+    TOOL._bootstrap_initial_generation(
+        new_root,
+        source_generation=loaded[2],
+        model=loaded[0],
+        optimizer_state=loaded[1],
+        run_manifest=continuation_manifest,
+    )
+    latest, best = resume_generation(new_root, continuation_manifest)
+    assert latest is not None and best is not None
+    assert latest.state["epoch"] == 0
+    assert latest.name == best.name
+
+    model_path = loaded[2].root / "model.eqx"
+    model_bytes = bytearray(model_path.read_bytes())
+    model_bytes[-1] ^= 1
+    model_path.write_bytes(model_bytes)
+    with pytest.raises(BCV1TrainingError, match="initial_generation_invalid"):
+        TOOL._load_initial_generation(
+            source_root, expected_run_manifest=current,
+            config=BCV1TrainingConfig(),
+        )
+
+
+def test_initial_generation_binding_changes_manifest_fingerprint() -> None:
+    manifest = TOOL._run_manifest(ROOT)
+    binding = {
+        "schema": "bcv1-epoch-continuation-v1",
+        "source_generation": "generation-0000-fixture",
+        "source_global_step": 1_065,
+    }
+    attached = TOOL._attach_initial_generation_binding(manifest, binding)
+    assert attached["initial_generation_binding"] == binding
+    assert attached["training_config_fingerprint"] != manifest[
+        "training_config_fingerprint"
+    ]
 
 
 def test_resume_reports_candidate_contract_mismatch_before_manifest_drift(
