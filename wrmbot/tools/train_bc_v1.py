@@ -951,7 +951,12 @@ def run_formal_training(
         expected_inventory_bindings={
             "b2_generation": provenance["b2_generation"],
             "b2_generation_tree_sha256": provenance["b2_generation_tree_sha256"],
-            "b2_train_plan_sha256": provenance["train_plan_sha256"],
+            "b2_train_plan_sha256": _file_sha(
+                plan_output
+                / "generations"
+                / provenance["b2_generation"]
+                / "train-sequence-plan.json"
+            ),
             "b2_validation_plan_sha256": provenance["validation_plan_sha256"],
             "candidate_runtime_contract": CANDIDATE_RUNTIME_CONTRACT_ID,
         },
