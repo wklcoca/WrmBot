@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wklcoca.github.io/WrmBot/schemas/bcv2-g2-auxiliary-target-v1.json",
+  "title": "BC-v2-G2 auxiliary target record",
+  "description": "Synthetic-safe supervision record. Target fields are never model inputs.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "version",
+    "turn"
+  ],
+  "properties": {
+    "schema": {
+      "const": "bcv2-g2-auxiliary-target-v1"
+    },
+    "version": {
+      "const": 1
+    },
+    "turn": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "terminal_outcome": {
+      "type": [
+        "number",
+        "boolean",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "ownership_change": {
+      "type": [
+        "number",
+        "boolean",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "army_change": {
+      "type": [
+        "number",
+        "boolean",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "contact": {
+      "type": [
+        "number",
+        "boolean",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "home_lost": {
+      "type": [
+        "number",
+        "boolean",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    }
+  }
+}

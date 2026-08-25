@@ -54,6 +54,21 @@ from .bcv1 import (
     tensorize_observation_record,
     update_belief_grid,
 )
+from .bcv2_g2 import (
+    BCV2_G2_PROTOCOL_ID,
+    BCV2_G2_TARGET_SCHEMA,
+    BCV2_G2_TARGET_SCHEMA_VERSION,
+    BCV2G2AuxiliaryLoss,
+    BCV2G2AuxiliaryPredictions,
+    BCV2G2ContractError,
+    BCV2G2TargetBatch,
+    BCV2G2TargetSchema,
+    DEFAULT_BCV2_G2_TARGET_SCHEMA,
+    G2_EVENT_NAMES,
+    bcv2_g2_auxiliary_loss,
+    build_bcv2_g2_targets,
+    strip_bcv2_g2_target_fields,
+)
 from .policy_v1 import BCV1Policy
 from .bcv2 import (
     BCV2G0ContractError,
@@ -177,6 +192,11 @@ __all__ = [
     "BCV2_G1_FEATURE_NAMES", "BCV2G1FeatureFrame", "BCV2G1FeatureState",
     "BCV2G1MapRules", "bcv2_g1_feature_contract",
     "compute_bcv2_g1_features",
+    "BCV2_G2_PROTOCOL_ID", "BCV2_G2_TARGET_SCHEMA", "BCV2_G2_TARGET_SCHEMA_VERSION",
+    "BCV2G2AuxiliaryLoss", "BCV2G2AuxiliaryPredictions", "BCV2G2ContractError",
+    "BCV2G2TargetBatch", "BCV2G2TargetSchema", "DEFAULT_BCV2_G2_TARGET_SCHEMA",
+    "G2_EVENT_NAMES", "bcv2_g2_auxiliary_loss", "build_bcv2_g2_targets",
+    "strip_bcv2_g2_target_fields",
     "AttestationError", "load_attestation", "verify_attestation",
     "GenerationError", "LoadedGeneration", "LoadedPlanGeneration",
     "commit_plan_generation", "initialize_run", "load_generation",
