@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv2-g0-generation-index-v1.schema.json",
+  "title": "BC-v2-G0 synthetic generation index",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "namespace", "contract_fingerprint", "manifest_sha256", "latest_generation", "best_generation", "rollback_generation"],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv2.g0.generation-index.v1"},
+    "namespace": {"const": "bcv2-g0"},
+    "contract_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "latest_generation": {"type": "string", "pattern": "^bcv2-g0-generation-[0-9]{4}-[0-9a-f]{16}$"},
+    "best_generation": {"type": "string", "pattern": "^bcv2-g0-generation-[0-9]{4}-[0-9a-f]{16}$"},
+    "rollback_generation": {"type": ["null", "string"]}
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv2-g0-manifest-v1.schema.json",
+  "title": "BC-v2-G0 synthetic protocol generation manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "contract_fingerprint", "protocol_id", "protocol_fingerprint", "generation", "assets", "data_access", "model"],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv2.g0.manifest.v1"},
+    "contract_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "protocol_id": {"const": "bcv2-g0-protocol-v1"},
+    "protocol_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "id", "sequence", "status", "rollback"],
+      "properties": {
+        "namespace": {"const": "bcv2-g0"},
+        "id": {"type": "string", "pattern": "^bcv2-g0-generation-[0-9]{4}-[0-9a-f]{16}$"},
+        "sequence": {"type": "integer", "minimum": 0},
+        "status": {"const": "synthetic_protocol_only"},
+        "rollback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parent_generation", "rollback_target", "cross_namespace_allowed", "bcv1_fallback"],
+          "properties": {
+            "parent_generation": {"type": ["null", "string"]},
+            "rollback_target": {"type": ["null", "string"]},
+            "cross_namespace_allowed": {"const": false},
+            "bcv1_fallback": {"const": "forbidden"}
+          }
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "train", "validation", "test", "player_holdout", "version_holdout_v19"],
+      "properties": {
+        "mode": {"const": "synthetic_fixture_only"},
+        "train": {"const": []},
+        "validation": {"const": []},
+        "test": {"const": []},
+        "player_holdout": {"const": []},
+        "version_holdout_v19": {"const": []}
+      }
+    },
+    "data_access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_slices", "train_open_attempts", "validation_open_attempts", "test_open_attempts", "player_holdout_open_attempts", "version_holdout_v19_open_attempts"],
+      "properties": {
+        "allowed_slices": {"const": []},
+        "train_open_attempts": {"const": 0},
+        "validation_open_attempts": {"const": 0},
+        "test_open_attempts": {"const": 0},
+        "player_holdout_open_attempts": {"const": 0},
+        "version_holdout_v19_open_attempts": {"const": 0}
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "checkpoint_compatibility", "model_behavior_changed"],
+      "properties": {
+        "status": {"const": "not_implemented"},
+        "checkpoint_compatibility": {"const": "none"},
+        "model_behavior_changed": {"const": false}
+      }
+    }
+  }
+}

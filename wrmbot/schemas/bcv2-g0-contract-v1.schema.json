@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv2-g0-contract-v1.schema.json",
+  "title": "BC-v2-G0 protocol-only contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol_id",
+    "generation_namespace",
+    "channel_schema_sha256",
+    "model_schema_sha256",
+    "training_math",
+    "sampler",
+    "candidate_runtime",
+    "asset_mode",
+    "protocol_fingerprint",
+    "channel_schema",
+    "model_schema",
+    "candidate_runtime_contract",
+    "v1_interoperability",
+    "contract_fingerprint"
+  ],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv2.g0.contract.v1"},
+    "protocol_id": {"const": "bcv2-g0-protocol-v1"},
+    "generation_namespace": {"const": "bcv2-g0"},
+    "channel_schema_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "model_schema_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "training_math": {"const": "not_defined_in_g0"},
+    "sampler": {"const": "not_defined_in_g0"},
+    "candidate_runtime": {"const": "not_bound_in_g0"},
+    "asset_mode": {"const": "synthetic_fixture_only"},
+    "protocol_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "channel_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "version", "channel_count", "features", "kind", "fingerprint"],
+      "properties": {
+        "schema": {"const": "bcv2-g0-channel-schema-v1"},
+        "version": {"const": 1},
+        "channel_count": {"const": 0},
+        "features": {"const": []},
+        "kind": {"const": "protocol_only_no_model_input"},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "model_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "model_id",
+        "input_channel_schema_sha256",
+        "behavior_change",
+        "checkpoint_compatibility",
+        "training_implemented",
+        "fingerprint"
+      ],
+      "properties": {
+        "schema": {"const": "bcv2-g0-model-schema-v1"},
+        "version": {"const": 1},
+        "model_id": {"const": "BC-v2-G0-protocol-only"},
+        "input_channel_schema_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "behavior_change": {"const": false},
+        "checkpoint_compatibility": {"const": "none"},
+        "training_implemented": {"const": false},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "candidate_runtime_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "contract_id", "sha256"],
+      "properties": {
+        "status": {"const": "not_bound"},
+        "contract_id": {"type": ["null", "string"]},
+        "sha256": {"type": ["null", "string"]}
+      }
+    },
+    "v1_interoperability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "read_bcv1_assets",
+        "write_bcv1_namespace",
+        "fourteen_channel_input_allowed",
+        "legacy_fingerprint_allowed"
+      ],
+      "properties": {
+        "read_bcv1_assets": {"const": false},
+        "write_bcv1_namespace": {"const": false},
+        "fourteen_channel_input_allowed": {"const": false},
+        "legacy_fingerprint_allowed": {"const": false}
+      }
+    },
+    "contract_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

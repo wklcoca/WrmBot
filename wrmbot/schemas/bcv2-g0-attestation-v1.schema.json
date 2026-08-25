@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv2-g0-attestation-v1.schema.json",
+  "title": "BC-v2-G0 synthetic protocol attestation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "contract_fingerprint", "manifest_sha256", "generation_index_sha256", "public_commit", "implementation_fingerprint", "asset_mode", "holdout_open_attempts", "private_asset_paths"],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv2.g0.attestation.v1"},
+    "contract_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "generation_index_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "public_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "implementation_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "asset_mode": {"const": "synthetic_fixture_only"},
+    "holdout_open_attempts": {"const": 0},
+    "private_asset_paths": {"const": []}
+  }
+}
