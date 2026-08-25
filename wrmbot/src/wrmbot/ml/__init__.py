@@ -80,6 +80,18 @@ from .bcv2 import (
     verify_bcv2_g0_sidecar,
     write_bcv2_g0_bundle,
 )
+from .bcv2_g1_features import (
+    BCV2_G1_FEATURE_CHANNELS,
+    BCV2_G1_FEATURE_CONTRACT_ID,
+    BCV2_G1_FEATURE_CONTRACT_SHA256,
+    BCV2_G1_FEATURE_CONTRACT_VERSION,
+    BCV2_G1_FEATURE_NAMES,
+    BCV2G1FeatureFrame,
+    BCV2G1FeatureState,
+    BCV2G1MapRules,
+    bcv2_g1_feature_contract,
+    compute_bcv2_g1_features,
+)
 from .attestation import AttestationError, load_attestation, verify_attestation
 from .generation import (
     GenerationError,
@@ -160,6 +172,11 @@ __all__ = [
     "generation_id", "index_sha256", "manifest_sha256",
     "verify_bcv2_g0_bundle", "verify_bcv2_g0_index", "verify_bcv2_g0_manifest",
     "verify_bcv2_g0_contract", "verify_bcv2_g0_sidecar", "write_bcv2_g0_bundle",
+    "BCV2_G1_FEATURE_CHANNELS", "BCV2_G1_FEATURE_CONTRACT_ID",
+    "BCV2_G1_FEATURE_CONTRACT_SHA256", "BCV2_G1_FEATURE_CONTRACT_VERSION",
+    "BCV2_G1_FEATURE_NAMES", "BCV2G1FeatureFrame", "BCV2G1FeatureState",
+    "BCV2G1MapRules", "bcv2_g1_feature_contract",
+    "compute_bcv2_g1_features",
     "AttestationError", "load_attestation", "verify_attestation",
     "GenerationError", "LoadedGeneration", "LoadedPlanGeneration",
     "commit_plan_generation", "initialize_run", "load_generation",
