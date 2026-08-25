@@ -1,0 +1,31 @@
+{
+  "contract_id": "candidate-runtime-contract-v2",
+  "contract_version": 2,
+  "status": "draft",
+  "purpose": "coverage_evaluation_only",
+  "not_for_training": true,
+  "not_for_online_policy": true,
+  "strategic_filtering": "none",
+  "generator_order": [
+    "wrmbot.r1.defend_general",
+    "wrmbot.r1.intercept",
+    "wrmbot.r1.capture_city",
+    "wrmbot.r1.expand",
+    "wrmbot.r1.gather"
+  ],
+  "generators": [
+    {"id": "wrmbot.r1.defend_general", "version": 1, "per_generator_limit": 16},
+    {"id": "wrmbot.r1.intercept", "version": 1, "per_generator_limit": 16},
+    {"id": "wrmbot.r1.capture_city", "version": 1, "per_generator_limit": 16},
+    {"id": "wrmbot.r1.expand", "version": 1, "per_generator_limit": 16},
+    {"id": "wrmbot.r1.gather", "version": 1, "per_generator_limit": 16}
+  ],
+  "deduplication": "stable_first_by_plan_id",
+  "ordering": "generator_order_then_generator_rank_then_plan_id",
+  "membership_must_not_depend_on_wall_clock": true,
+  "truncation": "stable_generator_rank_prefix",
+  "sentinel_order": ["FREE_ACTION", "PASS"],
+  "plan_id": "sha256_of_candidate_plan_contract_identity",
+  "error_policy": "fail_closed",
+  "contract_sha256": "26a70e6e6401648bc3e387668ae50d37cde0d106d52f24a6ec1d94ff6c3716eb"
+}

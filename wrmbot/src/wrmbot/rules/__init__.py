@@ -36,6 +36,20 @@ from .candidate_contract import (
     candidate_runtime_contract,
     require_candidate_runtime_contract,
 )
+from .candidate_runtime_v2 import (
+    CANDIDATE_RUNTIME_CONTRACT_V2_ID,
+    CANDIDATE_RUNTIME_CONTRACT_V2_PER_GENERATOR_LIMIT,
+    CANDIDATE_RUNTIME_CONTRACT_V2_SHA256,
+    CANDIDATE_RUNTIME_CONTRACT_V2_VERSION,
+    CandidateEntry,
+    CandidateGeneratorSpec,
+    CandidateRuntimeV2,
+    CandidateRuntimeV2Error,
+    CandidateRuntimeV2Result,
+    candidate_runtime_contract_v2,
+    default_candidate_generator_specs,
+    require_candidate_runtime_contract_v2,
+)
 from .decision import (
     ExecutionResult,
     ExecutionStatus,
@@ -89,4 +103,16 @@ __all__ = [
     "feature_vector",
     "candidate_runtime_contract",
     "require_candidate_runtime_contract",
+    "CANDIDATE_RUNTIME_CONTRACT_V2_ID",
+    "CANDIDATE_RUNTIME_CONTRACT_V2_PER_GENERATOR_LIMIT",
+    "CANDIDATE_RUNTIME_CONTRACT_V2_SHA256",
+    "CANDIDATE_RUNTIME_CONTRACT_V2_VERSION",
+    "CandidateEntry",
+    "CandidateGeneratorSpec",
+    "CandidateRuntimeV2",
+    "CandidateRuntimeV2Error",
+    "CandidateRuntimeV2Result",
+    "candidate_runtime_contract_v2",
+    "default_candidate_generator_specs",
+    "require_candidate_runtime_contract_v2",
 ]
