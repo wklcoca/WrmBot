@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic BC-v2 JIT candidate benchmark",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol",
+    "synthetic",
+    "config",
+    "environment",
+    "reference",
+    "jit_candidate",
+    "equivalence",
+    "code_fingerprint",
+    "asset_boundary"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "protocol": { "const": "bcv2-jit-candidate-benchmark-v1" },
+    "synthetic": { "const": true },
+    "config": { "type": "object" },
+    "environment": { "type": "object" },
+    "reference": { "type": "object" },
+    "jit_candidate": { "type": "object" },
+    "equivalence": { "type": "object" },
+    "code_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "asset_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "real_assets_opened",
+        "checkpoint_assets_opened",
+        "holdout_open_attempts",
+        "formal_generation_created"
+      ],
+      "properties": {
+        "real_assets_opened": { "const": 0 },
+        "checkpoint_assets_opened": { "const": 0 },
+        "holdout_open_attempts": { "const": 0 },
+        "formal_generation_created": { "const": false }
+      }
+    }
+  }
+}

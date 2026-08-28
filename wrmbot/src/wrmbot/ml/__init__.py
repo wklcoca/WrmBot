@@ -139,6 +139,10 @@ from .bcv2_model import (
     save_bcv2_checkpoint,
     scheduled_history_source_mask,
 )
+from .bcv2_jit_candidate import (
+    bcv2_train_step_jitted_candidate,
+    make_bcv2_jitted_train_step,
+)
 from .bcv2_materialize import (
     BCV2_CANDIDATE_FEATURE_DIM,
     BCV2_CANDIDATE_FEATURE_NAMES,
@@ -285,6 +289,7 @@ __all__ = [
     "bcv2_model_contract", "bcv2_parameter_sha256", "bcv2_train_step",
     "initial_bcv2_previous_action", "load_bcv2_checkpoint",
     "save_bcv2_checkpoint", "scheduled_history_source_mask",
+    "bcv2_train_step_jitted_candidate", "make_bcv2_jitted_train_step",
     "BCV2_CANDIDATE_FEATURE_DIM", "BCV2_CANDIDATE_FEATURE_NAMES",
     "BCV2_CANDIDATE_FEATURE_SCALES", "BCV2_GLOBAL_ARMY_SCALE",
     "BCV2_GLOBAL_FEATURE_DIM", "BCV2_GLOBAL_FEATURE_NAMES",
