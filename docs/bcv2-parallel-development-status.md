@@ -20,10 +20,10 @@ created.
 | G1 | causal visible-only derived feature interface and tests | `8416c5b8f779f35021a6eadb09c0379e553808b3` | `36178a90dd93110c3aacbe5449114ae20438b51dff91a888a62d3aa2b7b1d194` |
 | G2 | future-outcome/event/home-risk target side channel and masked-loss interface | `88d30c0d14bfaea94ad2c6dbae02167586b369d5` | `ba3e5cd1ba380eaa9a7670d3bb5fe2ac6f847b07b46d077619a6716c0931871c` |
 | candidate/eval | coverage-only candidate runtime and behavior slices | `c504f1076e6933792766402fea19f6c1b04d057d` | `candidate-runtime-contract-v2` / `26a70e6e6401648bc3e387668ae50d37cde0d106d52f24a6ec1d94ff6c3716eb` |
-| closed-loop stability | synthetic teacher-forced/self-feedback comparison, PASS-collapse gate, deterministic scheduled-sampling plan | working tree (uncommitted follow-on) | `bcv2-closed-loop-stability-v1` / `bb9786bdc80e89b6da2c7893c42e65fbcfc15eb06148ff990f4514eda0a0d908` |
-| model/training prototype | independent G1-input recurrent model, G2 auxiliary heads, scheduled history feedback, masked loss and finite-checked synthetic updates | working tree (uncommitted follow-on) | `bcv2-model-training-v1` / `5163d9a3e14876802fe930ad265c054a5f1f65ea552218bcc861575d1e9b152f` |
-| tensor materialization | explicit RuleInput/G1/candidate bridge, fixed 16-column candidate layout, action encoding, causal history and trailing padding | working tree (uncommitted follow-on) | `bcv2-materialization-v1` / `ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d` |
-| streaming equivalence | explicit one-frame self-feedback state and offline recurrent-equivalence gate | working tree (uncommitted follow-on) | `bcv2-streaming-inference-v1` / `746e2bafb49670d6ae252c63e4f3eeb5210caa361623f0d41bbe1c6588153568` |
+| closed-loop stability | synthetic teacher-forced/self-feedback comparison, PASS-collapse gate, deterministic scheduled-sampling plan | integrated at `ece9849` | `bcv2-closed-loop-stability-v1` / `bb9786bdc80e89b6da2c7893c42e65fbcfc15eb06148ff990f4514eda0a0d908` |
+| model/training prototype | independent G1-input recurrent model, G2 auxiliary heads, scheduled history feedback, masked loss and finite-checked synthetic updates | integrated at `ece9849` | `bcv2-model-training-v1` / `5163d9a3e14876802fe930ad265c054a5f1f65ea552218bcc861575d1e9b152f` |
+| tensor materialization | explicit RuleInput/G1/candidate bridge, fixed 16-column candidate layout, action encoding, causal history and trailing padding | integrated at `ece9849` | `bcv2-materialization-v1` / `ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d` |
+| streaming equivalence | explicit one-frame self-feedback state and offline recurrent-equivalence gate | integrated at `ece9849` | `bcv2-streaming-inference-v1` / `746e2bafb49670d6ae252c63e4f3eeb5210caa361623f0d41bbe1c6588153568` |
 
 The local integration branch combines the four completed tracks as separate
 commits. The closed-loop, model/training, and tensor-materialization rows are
@@ -65,7 +65,8 @@ anything into the shared public worktree or `main`.
   synthetic bridge: two causal sequences are materialized and collated, one
   checked optimizer update is run, and every active output is decoded through
   the same candidate/action masks. It also checks an atomic update-boundary
-  snapshot/reload against an uninterrupted second update. It writes only a
+  snapshot/reload against an uninterrupted second update and compares a
+  model-feedback sequence with the one-frame streaming path. It writes only a
   fenced `.codex-tmp` report/checkpoint and records the zero-real-asset
   boundary; the report is described by
   `wrmbot/schemas/bcv2-materialization-smoke-v1.json`.
@@ -75,16 +76,16 @@ anything into the shared public worktree or `main`.
 
 ## Verification
 
-- BC-v2 completed-track tests: `35 passed`; closed-loop follow-on tests: `7
-  passed`; model/training follow-on tests: `16 passed`; materialization tests:
-  `8 passed`; end-to-end materialization/recovery smoke tests: `3 passed`;
+- BC-v2 completed-track tests: `35 passed`; closed-loop tests: `7 passed`;
+  model/training tests: `16 passed`; materialization tests: `8 passed`;
+  end-to-end materialization/recovery/streaming smoke tests: `3 passed`;
   streaming-equivalence tests: `3 passed`.
 - Public full suite on the integration worktree: `474 passed` (including the
   closed-loop, model/training, materialization, recovery, and streaming
   follow-on tests).
 - `git diff --check`: passed.
 - The four completed-track worktrees remain clean; the integration worktree
-  intentionally contains the uncommitted closed-loop follow-on.
+  checkpoint is `ece9849` and is clean.
 
 The next authorized step is a separate review of a real-data G0/G1
 generation. It must create a new generation, manifest, split audit, and

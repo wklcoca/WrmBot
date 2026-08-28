@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
@@ -37,6 +38,7 @@ from wrmbot.ml import (
     BCV2_CANDIDATE_FEATURE_DIM,
     BCV2_MATERIALIZATION_CONTRACT_SHA256,
     BCV2_MODEL_CONTRACT_SHA256,
+    BCV2_STREAMING_CONTRACT_SHA256,
     BCV2Model,
     bcv2_forward,
     bcv2_loss,
@@ -47,6 +49,7 @@ from wrmbot.ml import (
     materialize_bcv2_sequence,
     save_bcv2_checkpoint,
     select_bcv2_materialized_frame,
+    evaluate_bcv2_streaming_equivalence,
     write_bcv2_recovery,
 )
 
@@ -375,6 +378,7 @@ def _selection_summary(
 def _code_fingerprint() -> str:
     import wrmbot.ml.bcv2_materialize as materialize_module
     import wrmbot.ml.bcv2_model as model_module
+    import wrmbot.ml.bcv2_streaming as streaming_module
     import wrmbot.ml.bcv2_training as training_module
 
     digest = sha256()
@@ -382,6 +386,7 @@ def _code_fingerprint() -> str:
         Path(__file__),
         Path(materialize_module.__file__),
         Path(model_module.__file__),
+        Path(streaming_module.__file__),
         Path(training_module.__file__),
     ):
         digest.update(path.read_bytes())
@@ -442,6 +447,22 @@ def _run(seed: int, hidden: int, chunk_size: int) -> tuple[BCV2Model, dict[str, 
         hidden=hidden,
         chunk_size=chunk_size,
     )
+    # Reuse the materialized observations, but mark only turn zero as
+    # teacher-history.  Later frames intentionally declare model feedback so
+    # the streaming gate checks the same recurrence an eventual online
+    # adapter will use.  The teacher action payload remains present only as a
+    # training-side field and is ignored by the streaming helper.
+    streaming_frames = tuple(
+        replace(frame, history_source=float(turn > 0))
+        for turn, frame in enumerate(first_frames)
+    )
+    streaming = evaluate_bcv2_streaming_equivalence(
+        result.model,
+        streaming_frames,
+        chunk_size=chunk_size,
+    )
+    if not streaming.equivalent:
+        raise RuntimeError("bcv2_materialization_streaming_equivalence_failed")
     report = {
         "schema": 1,
         "protocol": SMOKE_PROTOCOL,
@@ -452,6 +473,7 @@ def _run(seed: int, hidden: int, chunk_size: int) -> tuple[BCV2Model, dict[str, 
         "contracts": {
             "model_sha256": BCV2_MODEL_CONTRACT_SHA256,
             "materialization_sha256": BCV2_MATERIALIZATION_CONTRACT_SHA256,
+            "streaming_sha256": BCV2_STREAMING_CONTRACT_SHA256,
         },
         "materialization": {
             "sequence_lengths": [len(sequence) for sequence in materialized],
@@ -481,6 +503,7 @@ def _run(seed: int, hidden: int, chunk_size: int) -> tuple[BCV2Model, dict[str, 
             "forward_outputs_finite": _finite_output(after),
         },
         "selection": _selection_summary(observations, materialized, after),
+        "streaming_equivalence": streaming.as_dict(),
         "recovery": recovery,
         "model_parameter_sha256": bcv2_parameter_sha256(result.model),
         "code_fingerprint": _code_fingerprint(),

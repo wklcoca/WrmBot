@@ -103,6 +103,9 @@ performs one finite-checked optimizer update, and decodes every active frame
 through the candidate/action masks. It also writes an atomic synthetic
 update-boundary snapshot after a first update, reloads it, and verifies that
 the resumed second update agrees with an uninterrupted two-update control.
+The same report also runs the post-update sequence through
+`evaluate_bcv2_streaming_equivalence`, proving that one-frame model-feedback
+steps match the batch recurrence within the streaming contract tolerance.
 Its output is fenced under `.codex-tmp` and includes no real replay, label,
 holdout, or formal-generation payload. The report shape is described by
 `wrmbot/schemas/bcv2-materialization-smoke-v1.json`.

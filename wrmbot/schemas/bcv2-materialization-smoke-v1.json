@@ -14,6 +14,7 @@
     "materialization",
     "training",
     "selection",
+    "streaming_equivalence",
     "recovery",
     "model_parameter_sha256",
     "code_fingerprint",
@@ -44,13 +45,17 @@
     "contracts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["model_sha256", "materialization_sha256"],
+      "required": ["model_sha256", "materialization_sha256", "streaming_sha256"],
       "properties": {
         "model_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
         "materialization_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "streaming_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         }
@@ -129,6 +134,51 @@
         "selected_plan_types": {
           "type": "object",
           "additionalProperties": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "streaming_equivalence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "contract_sha256",
+        "frames",
+        "candidate_max_abs_difference",
+        "action_max_abs_difference",
+        "value_max_abs_difference",
+        "event_max_abs_difference",
+        "home_risk_max_abs_difference",
+        "final_hidden_max_abs_difference",
+        "tolerance",
+        "equivalent",
+        "asset_boundary"
+      ],
+      "properties": {
+        "protocol": {"const": "bcv2-streaming-inference-v1"},
+        "contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "frames": {"type": "integer", "minimum": 1},
+        "candidate_max_abs_difference": {"type": "number", "minimum": 0},
+        "action_max_abs_difference": {"type": "number", "minimum": 0},
+        "value_max_abs_difference": {"type": "number", "minimum": 0},
+        "event_max_abs_difference": {"type": "number", "minimum": 0},
+        "home_risk_max_abs_difference": {"type": "number", "minimum": 0},
+        "final_hidden_max_abs_difference": {"type": "number", "minimum": 0},
+        "tolerance": {"type": "number", "minimum": 0},
+        "equivalent": {"const": true},
+        "asset_boundary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "real_assets_opened",
+            "holdout_open_attempts",
+            "executor_or_network_calls"
+          ],
+          "properties": {
+            "real_assets_opened": {"const": 0},
+            "holdout_open_attempts": {"const": 0},
+            "executor_or_network_calls": {"const": 0}
+          }
         }
       }
     },

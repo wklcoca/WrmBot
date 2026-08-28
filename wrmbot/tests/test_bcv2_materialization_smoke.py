@@ -38,6 +38,16 @@ def test_materialization_smoke_covers_training_and_selection() -> None:
     assert report["recovery"]["resumed_update"]["optimizer_equal_atol_1e-6"] is True
     assert report["selection"]["frames"] == 5
     assert report["selection"]["observably_legal_actions"] == 5
+    assert report["streaming_equivalence"]["protocol"] == (
+        "bcv2-streaming-inference-v1"
+    )
+    assert report["streaming_equivalence"]["frames"] == 3
+    assert report["streaming_equivalence"]["equivalent"] is True
+    assert report["streaming_equivalence"]["asset_boundary"] == {
+        "real_assets_opened": 0,
+        "holdout_open_attempts": 0,
+        "executor_or_network_calls": 0,
+    }
     assert report["asset_boundary"]["real_assets_opened"] == 0
     assert report["asset_boundary"]["holdout_open_attempts"] == 0
 
@@ -54,6 +64,12 @@ def test_materialization_smoke_schema_is_versioned_and_fenced() -> None:
     assert schema["properties"]["synthetic"]["const"] is True
     assert "model_file_sha256" in schema["required"]
     assert "recovery" in schema["required"]
+    assert "streaming_equivalence" in schema["required"]
+    assert schema["properties"]["contracts"]["required"] == [
+        "model_sha256",
+        "materialization_sha256",
+        "streaming_sha256",
+    ]
     assert schema["properties"]["recovery"]["properties"]["schema"]["const"] == (
         "bcv2-synthetic-recovery-v1"
     )
