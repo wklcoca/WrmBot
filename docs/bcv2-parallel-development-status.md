@@ -62,6 +62,12 @@ public worktree and `main`.
   feature order, rejects out-of-range values instead of clipping, and builds
   only observable action masks. Its collator pads trailing frames with zero
   masks and preserves recurrent state; it has no replay or label reader.
+- Supervised materialization now derives candidate positives from the checked
+  teacher action when explicit IDs are omitted. A semantic match is positive
+  while `FREE_ACTION` is negative; only an uncovered non-PASS action maps to
+  the single `FREE_ACTION` sentinel, and PASS maps only to the PASS sentinel.
+  Missing or duplicated sentinels fail closed, preventing the dual-positive
+  label that can reinforce a PASS/`FREE_ACTION` attractor.
 - The streaming helper carries only zero/reset hidden state and prior model
   action feedback. It rejects discontinuous envelopes and has a direct
   self-feedback equivalence check against the offline recurrence; it neither
@@ -85,7 +91,7 @@ public worktree and `main`.
   model/training tests: `16 passed`; materialization tests: `8 passed`;
   end-to-end materialization/recovery/streaming smoke tests: `3 passed`;
   streaming-equivalence tests: `3 passed`.
-- Public full suite on the integration worktree: `483 passed` (including the
+- Public full suite on the integration worktree: `485 passed` (including the
   closed-loop, model/training, materialization, recovery, streaming, and JIT
   candidate follow-on tests).
 - A local synthetic run of the JIT benchmark (8 updates, hidden size 8,

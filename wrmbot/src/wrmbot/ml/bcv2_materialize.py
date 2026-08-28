@@ -442,7 +442,7 @@ def materialize_bcv2_frame(
     *,
     teacher_action: PrimitiveAction | None = None,
     teacher_previous_action: PrimitiveAction | None = None,
-    positive_plan_ids: Iterable[str] = (),
+    positive_plan_ids: Iterable[str] | None = None,
     history_source: FeedbackSource = FeedbackSource.TEACHER,
     loss_mask: bool = False,
     value_target: float = 0.0,
@@ -484,7 +484,19 @@ def materialize_bcv2_frame(
 
     plans = tuple(entry.plan for entry in candidate_result.entries)
     plan_ids = tuple(plan.plan_id for plan in plans)
-    raw_positive_ids = tuple(positive_plan_ids)
+    if loss_mask and positive_plan_ids is None:
+        # The guard above makes this non-optional on supervised frames. Keep
+        # the local check explicit so the mapping helper never receives an
+        # ambiguous ``None`` value.
+        if teacher_action is None:
+            raise BCV2MaterializationError("supervised_teacher_action_required")
+        raw_positive_ids = positive_bcv2_plan_ids_for_action(
+            state, candidate_result, teacher_action
+        )
+    else:
+        raw_positive_ids = tuple(
+            () if positive_plan_ids is None else positive_plan_ids
+        )
     if any(not isinstance(item, str) for item in raw_positive_ids):
         raise BCV2MaterializationError("positive_plan_id_must_be_string")
     positive_ids = raw_positive_ids
@@ -539,6 +551,63 @@ def materialize_bcv2_frame(
         candidate_contract_id=candidate_result.contract_id,
         candidate_contract_sha256=candidate_result.contract_sha256,
     )
+
+
+def positive_bcv2_plan_ids_for_action(
+    state: RuleInput,
+    candidate_result: CandidateRuntimeV2Result,
+    teacher_action: PrimitiveAction,
+) -> tuple[str, ...]:
+    """Derive fail-closed candidate positives from one teacher action.
+
+    A semantic candidate is positive whenever it contains the observed
+    non-PASS action.  ``FREE_ACTION`` is positive only when no semantic
+    candidate represents that action.  A canonical PASS action maps only to
+    the PASS sentinel.  Keeping this mapping in one checked helper prevents a
+    real-data generator from accidentally labelling both a semantic plan and
+    ``FREE_ACTION`` as positives, which would recreate the BC-v1 collapse
+    failure mode.
+    """
+
+    if not isinstance(state, RuleInput):
+        raise BCV2MaterializationError("rule_input_required")
+    if not isinstance(candidate_result, CandidateRuntimeV2Result):
+        raise BCV2MaterializationError("candidate_result_required")
+    require_candidate_runtime_contract_v2(
+        candidate_result.contract_id, candidate_result.contract_sha256
+    )
+    if not isinstance(teacher_action, PrimitiveAction):
+        raise BCV2MaterializationError("invalid_teacher_action")
+    if teacher_action not in state.observable_actions:
+        raise BCV2MaterializationError("teacher_action_outside_observable_actions")
+
+    entries = candidate_result.entries
+    pass_matches = tuple(
+        entry
+        for entry in entries
+        if entry.plan.plan_type is PlanType.PASS
+        and entry.plan.actions == (PrimitiveAction.pass_turn(),)
+    )
+    if len(pass_matches) != 1:
+        raise BCV2MaterializationError("pass_candidate_missing_or_duplicated")
+    free_matches = tuple(
+        entry for entry in entries if entry.plan.plan_type is PlanType.FREE_ACTION
+    )
+    if len(free_matches) != 1:
+        raise BCV2MaterializationError("free_action_candidate_missing_or_duplicated")
+    if teacher_action.is_pass:
+        return (pass_matches[0].plan.plan_id,)
+
+    semantic_matches = tuple(
+        entry
+        for entry in entries
+        if entry.plan.plan_type not in (PlanType.PASS, PlanType.FREE_ACTION)
+        and teacher_action in entry.plan.actions
+    )
+    if semantic_matches:
+        return tuple(entry.plan.plan_id for entry in semantic_matches)
+
+    return (free_matches[0].plan.plan_id,)
 
 
 def select_bcv2_materialized_frame(
@@ -622,9 +691,12 @@ def materialize_bcv2_sequence(
     The helper is still an offline/synthetic bridge: it accepts in-memory
     ``RuleInput`` values only. Teacher actions are explicit so a caller cannot
     accidentally infer previous-action history from a future label. For a
-    training sequence, supply one teacher action per frame and the matching
-    positive plan IDs; for an inference diagnostic, leave the current action
-    and loss masks unset but provide prior actions after turn zero.
+    training sequence, supply one teacher action per frame; when
+    ``positive_plan_ids`` is omitted, the checked action-to-candidate mapping
+    derives semantic positives and keeps ``FREE_ACTION`` negative whenever a
+    semantic match exists. Explicit positive IDs remain available for audited
+    multi-positive labels. For an inference diagnostic, leave the current
+    action and loss masks unset but provide prior actions after turn zero.
     """
 
     values = tuple(observations)
@@ -664,11 +736,14 @@ def materialize_bcv2_sequence(
         (FeedbackSource.TEACHER,) * length,
     )
     masks = _aligned(loss_masks, "loss_masks", (False,) * length)
-    positives = _aligned(
-        positive_plan_ids,
-        "positive_plan_ids",
-        ((),) * length,
-    )
+    if positive_plan_ids is None:
+        positives: tuple[Iterable[str] | None, ...] = (None,) * length
+    else:
+        positives = _aligned(
+            positive_plan_ids,
+            "positive_plan_ids",
+            ((),) * length,
+        )
     feature_state = BCV2G1FeatureState(map_rules=map_rules)
     frames: list[BCV2MaterializedFrame] = []
     for index, observation in enumerate(values):
@@ -823,5 +898,6 @@ __all__ = [
     "collate_bcv2_materialized_sequences",
     "materialize_bcv2_frame",
     "materialize_bcv2_sequence",
+    "positive_bcv2_plan_ids_for_action",
     "select_bcv2_materialized_frame",
 ]

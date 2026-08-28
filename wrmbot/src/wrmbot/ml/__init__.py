@@ -165,6 +165,7 @@ from .bcv2_materialize import (
     collate_bcv2_materialized_sequences,
     materialize_bcv2_frame,
     materialize_bcv2_sequence,
+    positive_bcv2_plan_ids_for_action,
     select_bcv2_materialized_frame,
 )
 from .bcv2_training import (
@@ -305,7 +306,8 @@ __all__ = [
     "BCV2_MATERIALIZATION_PROTOCOL", "BCV2_MATERIALIZATION_VERSION",
     "BCV2MaterializationError", "BCV2MaterializedFrame",
     "bcv2_materialization_contract", "collate_bcv2_materialized_sequences",
-    "materialize_bcv2_frame", "materialize_bcv2_sequence", "select_bcv2_materialized_frame",
+    "materialize_bcv2_frame", "materialize_bcv2_sequence",
+    "positive_bcv2_plan_ids_for_action", "select_bcv2_materialized_frame",
     "BCV2AggregateMetrics", "BCV2SyntheticEpoch",
     "BCV2SyntheticTrainingConfig", "BCV2SyntheticTrainingResult",
     "BCV2_TRAINING_PROTOCOL", "BCV2_TRAINING_PROTOCOL_VERSION",

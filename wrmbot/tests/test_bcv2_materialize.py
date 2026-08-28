@@ -12,6 +12,7 @@ from wrmbot.rules import (
     CandidateGeneratorSpec,
     CandidatePlan,
     CandidateRuntimeV2,
+    CandidateRuntimeV2Result,
     CellView,
     PlanType,
     PrimitiveAction,
@@ -33,6 +34,7 @@ from wrmbot.ml import (
     collate_bcv2_materialized_sequences,
     materialize_bcv2_frame,
     materialize_bcv2_sequence,
+    positive_bcv2_plan_ids_for_action,
     select_bcv2_materialized_frame,
 )
 
@@ -126,6 +128,134 @@ def test_materialize_is_deterministic_and_normalizes_rule_candidates() -> None:
     assert first.episode_start == 1.0
     assert first.teacher_previous_action[0] == 1.0
     assert first.action_target[0, 0, 0] == 1.0
+
+
+def test_teacher_action_mapping_never_labels_free_action_with_semantic_match() -> None:
+    state, result, _g1 = _runtime_and_frame()
+    pass_entry = next(
+        entry for entry in result.entries if entry.plan.plan_type is PlanType.PASS
+    )
+    assert positive_bcv2_plan_ids_for_action(
+        state, result, PrimitiveAction.pass_turn()
+    ) == (pass_entry.plan.plan_id,)
+
+    semantic_entry = next(
+        entry
+        for entry in result.entries
+        if entry.plan.plan_type not in (PlanType.PASS, PlanType.FREE_ACTION)
+    )
+    semantic_action = semantic_entry.plan.actions[0]
+    semantic_ids = positive_bcv2_plan_ids_for_action(
+        state, result, semantic_action
+    )
+    assert semantic_entry.plan.plan_id in semantic_ids
+    assert all(
+        entry.plan.plan_type is not PlanType.FREE_ACTION
+        for entry in result.entries
+        if entry.plan.plan_id in semantic_ids
+    )
+
+    class _EmptyGenerator:
+        def generate(self, _state):
+            return ()
+
+    generator_ids = (
+        "wrmbot.r1.defend_general",
+        "wrmbot.r1.intercept",
+        "wrmbot.r1.capture_city",
+        "wrmbot.r1.expand",
+        "wrmbot.r1.gather",
+    )
+    empty_result = CandidateRuntimeV2(
+        generators=tuple(
+            CandidateGeneratorSpec(name, 1, _EmptyGenerator())
+            for name in generator_ids
+        )
+    ).evaluate(state)
+    fallback_action = next(
+        action for action in state.observable_actions if not action.is_pass
+    )
+    free_entry = next(
+        entry
+        for entry in empty_result.entries
+        if entry.plan.plan_type is PlanType.FREE_ACTION
+    )
+    assert positive_bcv2_plan_ids_for_action(
+        state, empty_result, fallback_action
+    ) == (free_entry.plan.plan_id,)
+
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="teacher_action_outside_observable_actions",
+    ):
+        positive_bcv2_plan_ids_for_action(
+            state,
+            result,
+            PrimitiveAction(False, 0, 0, 0),
+        )
+
+    malformed = CandidateRuntimeV2Result(
+        entries=tuple(
+            entry
+            for entry in result.entries
+            if entry.plan.plan_type is not PlanType.FREE_ACTION
+        ),
+        generated_counts=result.generated_counts,
+        kept_counts=result.kept_counts,
+        duplicate_plan_ids=(),
+    )
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="free_action_candidate_missing_or_duplicated",
+    ):
+        positive_bcv2_plan_ids_for_action(
+            state,
+            malformed,
+            semantic_action,
+        )
+
+    duplicate_free = CandidateRuntimeV2Result(
+        entries=result.entries + (free_entry,),
+        generated_counts=result.generated_counts,
+        kept_counts=result.kept_counts,
+        duplicate_plan_ids=(),
+    )
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="free_action_candidate_missing_or_duplicated",
+    ):
+        positive_bcv2_plan_ids_for_action(
+            state,
+            duplicate_free,
+            semantic_action,
+        )
+
+
+def test_supervised_materialization_derives_positive_ids_when_omitted() -> None:
+    state, result, g1 = _runtime_and_frame()
+    semantic_entry = next(
+        entry
+        for entry in result.entries
+        if entry.plan.plan_type not in (PlanType.PASS, PlanType.FREE_ACTION)
+    )
+    frame = materialize_bcv2_frame(
+        state,
+        g1,
+        result,
+        teacher_action=semantic_entry.plan.actions[0],
+        loss_mask=True,
+    )
+    positive_ids = {
+        plan.plan_id
+        for plan, value in zip(frame.candidate_plans, frame.positive_mask)
+        if value == 1.0
+    }
+    assert semantic_entry.plan.plan_id in positive_ids
+    assert all(
+        plan.plan_type is not PlanType.FREE_ACTION
+        for plan in frame.candidate_plans
+        if plan.plan_id in positive_ids
+    )
 
 
 def test_collate_pads_only_the_tail_and_preserves_model_hidden_state() -> None:
@@ -235,10 +365,6 @@ def test_sequence_helper_advances_causal_state_and_requires_contiguous_turns() -
         (state0, state1),
         runtime,
         teacher_actions=(action0, PrimitiveAction.pass_turn()),
-        positive_plan_ids=(
-            (result0.candidates[0].plan_id,),
-            (result1.candidates[0].plan_id,),
-        ),
         loss_masks=(True, True),
     )
     assert tuple(frame.turn for frame in frames) == (0, 1)

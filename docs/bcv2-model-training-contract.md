@@ -100,6 +100,17 @@ turn-zero contiguous observation sequence. It advances the causal G1 state and
 the candidate runtime in lockstep and requires any teacher-action history to
 be supplied explicitly.
 
+For supervised frames, `materialize_bcv2_frame` and
+`materialize_bcv2_sequence` can derive `positive_mask` from the teacher action
+with `positive_bcv2_plan_ids_for_action`. A semantic candidate containing the
+observed non-PASS action is positive and `FREE_ACTION` is excluded; a
+non-PASS action with no semantic representation maps to the single
+`FREE_ACTION` sentinel, while canonical PASS maps only to the PASS sentinel.
+The helper rejects an action outside the observable-action set and rejects
+missing or duplicated sentinels. This keeps candidate-label construction
+deterministic and prevents an accidental dual semantic/`FREE_ACTION` positive
+label.
+
 `begin_bcv2_stream`/`bcv2_stream_step` hold the corresponding inference-side
 state for one already-materialized frame at a time. They always use model
 feedback after turn zero and deliberately ignore the training-side teacher
