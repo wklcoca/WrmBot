@@ -135,6 +135,121 @@ def test_synthetic_driver_is_deterministic_for_same_model_and_schedule() -> None
     assert left.as_dict() == right.as_dict()
 
 
+def test_mid_epoch_recovery_resumes_from_update_boundary(tmp_path) -> None:
+    train = (_batch(), _batch())
+    validation = (_batch(),)
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(41))
+    optimizer = optax.adam(1e-3)
+    config = BCV2SyntheticTrainingConfig(epochs=1, chunk_size=2)
+    control = run_bcv2_synthetic_training(
+        model,
+        optimizer,
+        optimizer.init(model),
+        train,
+        validation,
+        config=config,
+    )
+
+    recovery_root = tmp_path / "recovery"
+
+    class Interrupted(RuntimeError):
+        pass
+
+    def checkpoint(
+        epoch,
+        next_update,
+        total_updates,
+        global_step,
+        current_model,
+        current_optimizer_state,
+        accumulator,
+        latest_loss,
+    ) -> None:
+        assert (epoch, next_update, total_updates, global_step) == (0, 1, 2, 1)
+        assert accumulator["optimizer_updates"] == 1
+        assert latest_loss is not None
+        write_bcv2_recovery(
+            recovery_root,
+            model=current_model,
+            optimizer_state=current_optimizer_state,
+            epoch=epoch,
+            next_update=next_update,
+            total_updates=total_updates,
+            global_step=global_step,
+            config_sha256=config.sha256,
+            accumulator=accumulator,
+        )
+        raise Interrupted()
+
+    with pytest.raises(Interrupted):
+        run_bcv2_synthetic_training(
+            model,
+            optimizer,
+            optimizer.init(model),
+            train,
+            validation,
+            config=config,
+            recovery_callback=checkpoint,
+        )
+
+    restored = load_bcv2_recovery(
+        recovery_root,
+        model_template=BCV2Model(
+            hidden=8, candidate_features=16, key=jax.random.PRNGKey(41)
+        ),
+        optimizer_template=optimizer.init(model),
+        expected_epoch=0,
+        expected_next_update=1,
+        expected_total_updates=2,
+        expected_global_step=1,
+        expected_config_sha256=config.sha256,
+    )
+    resumed = run_bcv2_synthetic_training(
+        restored.model,
+        optimizer,
+        restored.optimizer_state,
+        train,
+        validation,
+        config=config,
+        global_step=int(restored.metadata["global_step"]),
+        start_update=int(restored.metadata["next_update"]),
+        initial_train_accumulator=restored.metadata["accumulator"],
+    )
+    assert resumed.history[-1].as_dict() == control.history[-1].as_dict()
+    assert bcv2_parameter_sha256(resumed.model) == bcv2_parameter_sha256(control.model)
+    for left, right in zip(
+        jax.tree_util.tree_leaves(resumed.optimizer_state),
+        jax.tree_util.tree_leaves(control.optimizer_state),
+    ):
+        assert np.allclose(np.asarray(left), np.asarray(right), atol=1e-6)
+
+
+def test_synthetic_driver_rejects_incomplete_resume_accumulator() -> None:
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(42))
+    optimizer = optax.adam(1e-3)
+    with pytest.raises(BCV2TrainingError, match="missing_bcv2_resume_accumulator"):
+        run_bcv2_synthetic_training(
+            model,
+            optimizer,
+            optimizer.init(model),
+            (_batch(),),
+            (_batch(),),
+            start_update=1,
+            global_step=1,
+        )
+    with pytest.raises(BCV2TrainingError, match="bcv2_start_step_before_update"):
+        run_bcv2_synthetic_training(
+            model,
+            optimizer,
+            optimizer.init(model),
+            (_batch(),),
+            (_batch(),),
+            start_update=1,
+            global_step=0,
+            initial_train_accumulator={"optimizer_updates": 1},
+        )
+
+
 def test_g2_targets_are_supervision_only() -> None:
     batch = _batch()
     model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(9))

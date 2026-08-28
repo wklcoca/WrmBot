@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 from math import isfinite
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 import jax
 import jax.numpy as jnp
@@ -310,6 +310,66 @@ def _finish_aggregate(accumulator: dict[str, float | int]) -> BCV2AggregateMetri
 
 
 UpdateCallback = Callable[[int, int, BCV2Model, Any, BCV2Loss], None]
+RecoveryCallback = Callable[
+    [
+        int,
+        int,
+        int,
+        int,
+        BCV2Model,
+        Any,
+        Mapping[str, float | int],
+        BCV2Loss,
+    ],
+    None,
+]
+
+
+_ACCUMULATOR_INT_FIELDS = {
+    "optimizer_updates",
+    "history_teacher_frames",
+    "history_model_frames",
+}
+
+
+def _initial_train_accumulator(
+    value: Mapping[str, Any] | None,
+    *,
+    expected_updates: int,
+) -> dict[str, float | int]:
+    """Validate a serialized train accumulator at an update boundary.
+
+    A partial accumulator would make a resumed epoch's report silently
+    incomparable with an uninterrupted run, so callers may only provide the
+    complete set of fields produced by ``_empty_aggregate``.  The zero-update
+    case still accepts ``None`` for convenience.
+    """
+
+    empty = _empty_aggregate()
+    if value is None:
+        if expected_updates != 0:
+            raise BCV2TrainingError("missing_bcv2_resume_accumulator")
+        return empty
+    if not isinstance(value, Mapping) or set(value) != set(empty):
+        raise BCV2TrainingError("invalid_bcv2_resume_accumulator")
+    result: dict[str, float | int] = {}
+    for name, default in empty.items():
+        item = value[name]
+        if name in _ACCUMULATOR_INT_FIELDS:
+            if type(item) is not int or item < 0:
+                raise BCV2TrainingError("invalid_bcv2_resume_accumulator_count")
+            result[name] = item
+        else:
+            if (
+                type(item) not in (int, float)
+                or not isfinite(float(item))
+                or float(item) < 0.0
+            ):
+                raise BCV2TrainingError("invalid_bcv2_resume_accumulator_value")
+            result[name] = float(item)
+    if int(result["optimizer_updates"]) != expected_updates:
+        raise BCV2TrainingError("bcv2_resume_accumulator_update_mismatch")
+    return result
 
 
 def run_bcv2_synthetic_training(
@@ -322,13 +382,19 @@ def run_bcv2_synthetic_training(
     config: BCV2SyntheticTrainingConfig = BCV2SyntheticTrainingConfig(),
     start_epoch: int = 0,
     global_step: int = 0,
+    start_update: int = 0,
+    initial_train_accumulator: Mapping[str, Any] | None = None,
     update_callback: UpdateCallback | None = None,
+    recovery_callback: RecoveryCallback | None = None,
 ) -> BCV2SyntheticTrainingResult:
     """Run deterministic synthetic epochs with explicit history feedback.
 
     Validation always uses teacher history and never updates parameters.  The
-    callback is intentionally in-memory only; callers may use it to test a
-    recovery boundary without creating a formal generation.
+    callbacks are intentionally in-memory only; callers may use the recovery
+    callback to persist an update-boundary snapshot without creating a formal
+    generation.  ``start_update`` is the number of already-completed train
+    batches in the first epoch.  When it is nonzero, the complete
+    ``initial_train_accumulator`` from that boundary is required.
     """
 
     if not isinstance(model, BCV2Model):
@@ -339,8 +405,22 @@ def run_bcv2_synthetic_training(
         raise BCV2TrainingError("invalid_bcv2_start_epoch")
     if type(global_step) is not int or global_step < 0:
         raise BCV2TrainingError("invalid_bcv2_start_step")
+    if type(start_update) is not int or start_update < 0:
+        raise BCV2TrainingError("invalid_bcv2_start_update")
     train = _batch_tuple(train_batches, "train")
     validation = _batch_tuple(validation_batches, "validation")
+    if start_update > len(train):
+        raise BCV2TrainingError("bcv2_start_update_exceeds_train_batches")
+    if global_step < start_update:
+        raise BCV2TrainingError("bcv2_start_step_before_update")
+    if recovery_callback is not None and not callable(recovery_callback):
+        raise BCV2TrainingError("invalid_bcv2_recovery_callback")
+    if update_callback is not None and not callable(update_callback):
+        raise BCV2TrainingError("invalid_bcv2_update_callback")
+    initial_accumulator = _initial_train_accumulator(
+        initial_train_accumulator,
+        expected_updates=start_update,
+    )
     if train[0].candidate_feature_count != model.candidate_features:
         raise BCV2TrainingError("bcv2_model_candidate_feature_mismatch")
     if validation[0].candidate_feature_count != model.candidate_features:
@@ -351,8 +431,14 @@ def run_bcv2_synthetic_training(
     current_optimizer_state = optimizer_state
     for relative_epoch in range(config.epochs):
         epoch_number = start_epoch + relative_epoch
-        train_accumulator = _empty_aggregate()
-        for batch_index, batch in enumerate(train):
+        if relative_epoch == 0:
+            train_accumulator = dict(initial_accumulator)
+            first_batch_index = start_update
+        else:
+            train_accumulator = _empty_aggregate()
+            first_batch_index = 0
+        for batch_index in range(first_batch_index, len(train)):
+            batch = train[batch_index]
             source = scheduled_history_source_mask(
                 config.schedule,
                 optimizer_step=global_step,
@@ -392,6 +478,17 @@ def run_bcv2_synthetic_training(
                     current_optimizer_state,
                     result.losses,
                 )
+            if recovery_callback is not None:
+                recovery_callback(
+                    epoch_number,
+                    batch_index + 1,
+                    len(train),
+                    global_step,
+                    current_model,
+                    current_optimizer_state,
+                    dict(train_accumulator),
+                    result.losses,
+                )
 
         validation_accumulator = _empty_aggregate()
         for batch in validation:
@@ -429,5 +526,6 @@ __all__ = [
     "BCV2SyntheticTrainingResult",
     "BCV2_TRAINING_PROTOCOL",
     "BCV2_TRAINING_PROTOCOL_VERSION",
+    "RecoveryCallback",
     "run_bcv2_synthetic_training",
 ]

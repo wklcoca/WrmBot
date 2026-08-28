@@ -64,6 +64,17 @@ losses, gradients, updates, or parameters. `run_bcv2_synthetic_training`
 repeats those updates in deterministic batch order, reports raw numerators and
 denominators, and evaluates validation with teacher history and no updates.
 
+The synthetic driver also exposes an update-boundary continuation interface.
+`recovery_callback` receives the completed epoch/update counters, model,
+optimizer state, latest loss, and a complete copy of the train accumulator after
+each update. A caller can persist that state with `write_bcv2_recovery`; a later
+call supplies the loaded state through `start_update`, `global_step`, and
+`initial_train_accumulator`. The accumulator must contain every raw
+numerator/denominator and history counter, and its update count must equal
+`start_update`; incomplete or mismatched state is rejected before training.
+The callback is intentionally in-memory at this layer and does not authorize a
+real-data checkpoint or generation.
+
 `write_bcv2_recovery`/`load_bcv2_recovery` provide an update-boundary,
 synthetic-only snapshot. The model and optimizer files plus canonical metadata
 are written in a staging directory and atomically published; loading checks

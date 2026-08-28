@@ -24,6 +24,7 @@ created.
 | model/training prototype | independent G1-input recurrent model, G2 auxiliary heads, scheduled history feedback, masked loss and finite-checked synthetic updates | integrated at `ece9849` | `bcv2-model-training-v1` / `5163d9a3e14876802fe930ad265c054a5f1f65ea552218bcc861575d1e9b152f` |
 | tensor materialization | explicit RuleInput/G1/candidate bridge, fixed 16-column candidate layout, action encoding, causal history and trailing padding | integrated at `ece9849` | `bcv2-materialization-v1` / `ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d` |
 | streaming equivalence | explicit one-frame self-feedback state and offline recurrent-equivalence gate | integrated at `ece9849` | `bcv2-streaming-inference-v1` / `746e2bafb49670d6ae252c63e4f3eeb5210caa361623f0d41bbe1c6588153568` |
+| update-boundary recovery | complete synthetic train accumulator, strict mid-epoch resume arguments, and callback contract | pending local checkpoint | `bcv2-synthetic-recovery-v1` |
 
 The local integration branch combines the four completed tracks as separate
 commits. The closed-loop, model/training, and tensor-materialization rows are
@@ -80,12 +81,13 @@ anything into the shared public worktree or `main`.
   model/training tests: `16 passed`; materialization tests: `8 passed`;
   end-to-end materialization/recovery/streaming smoke tests: `3 passed`;
   streaming-equivalence tests: `3 passed`.
-- Public full suite on the integration worktree: `474 passed` (including the
+- Public full suite on the integration worktree: `476 passed` (including the
   closed-loop, model/training, materialization, recovery, and streaming
   follow-on tests).
 - `git diff --check`: passed.
 - The four completed-track worktrees remain clean; the integration worktree
-  checkpoint is `ece9849` and is clean.
+  includes the streaming checkpoint `432bfe6` and the update-boundary recovery
+  changes pending the next local checkpoint.
 
 The next authorized step is a separate review of a real-data G0/G1
 generation. It must create a new generation, manifest, split audit, and

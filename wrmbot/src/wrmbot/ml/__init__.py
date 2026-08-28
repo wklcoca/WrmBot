@@ -165,6 +165,7 @@ from .bcv2_training import (
     BCV2SyntheticTrainingResult,
     BCV2_TRAINING_PROTOCOL,
     BCV2_TRAINING_PROTOCOL_VERSION,
+    RecoveryCallback,
     run_bcv2_synthetic_training,
 )
 from .bcv2_recovery import (
@@ -295,6 +296,7 @@ __all__ = [
     "BCV2AggregateMetrics", "BCV2SyntheticEpoch",
     "BCV2SyntheticTrainingConfig", "BCV2SyntheticTrainingResult",
     "BCV2_TRAINING_PROTOCOL", "BCV2_TRAINING_PROTOCOL_VERSION",
+    "RecoveryCallback",
     "run_bcv2_synthetic_training",
     "BCV2_RECOVERY_PROTOCOL_VERSION", "BCV2_RECOVERY_SCHEMA",
     "BCV2RecoveryError", "BCV2RecoveryResult", "load_bcv2_recovery",
