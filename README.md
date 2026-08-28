@@ -21,6 +21,8 @@ WrmBot 是一个从零开始的个人公开研究项目。作者本人并非 Gen
 - R0A/R0B/R0C 和 R1 第一版规则候选已落地。
 - 支持确定性候选生成、动作执行器、标准模拟器适配和跨版本 replay 语义审计。
 - BC-v0 已具备数据接口、可恢复训练入口、离线评测器和 `BCPolicy` 在线适配器。
+- BC-v2 已完成 synthetic-only 的 G0/G1/G2 契约、因果 materialization、循环/流式
+  等价性和更新边界恢复接口；真实 BC-v2 generation 尚未开始。
 - 真实多 epoch 泛化、未见 replay/player/v19 评测和正式配对胜率仍在进行。
 - 当前目标是可复现的研究闭环，不是已经达到竞技水平的 bot。
 

@@ -26,6 +26,9 @@ public code, tests, and experiment records.
   semantic audits are available.
 - BC-v0 has tensor/data interfaces, resumable training, offline evaluation, and a `BCPolicy`
   online adapter.
+- BC-v2 now has synthetic-only G0/G1/G2 contracts, causal materialization, closed-loop/streaming
+  equivalence checks, and an update-boundary recovery interface; real BC-v2 generation has not
+  started.
 - Multi-epoch generalization, unseen replay/player/v19 evaluation, and formal paired win rates
   are still in progress.
 - The goal is a reproducible research loop, not a bot that already claims competitive strength.

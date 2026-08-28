@@ -17,6 +17,9 @@ provenance remain in the private research repository.
 - Dataset-lock and `--frame-audit` binding, physical-frame exclusion, and fail-closed handling
   for perspectives with no valid audited frames.
 - License, third-party, contribution, and two-repository maintenance documentation.
+- BC-v2 G0/G1/G2 contracts, causal tensor bridge, recurrent model, streaming
+  equivalence, and a synthetic update-boundary recovery interface; these
+  interfaces do not read real data yet.
 
 ## In progress
 
@@ -25,12 +28,16 @@ provenance remain in the private research repository.
 - Formal multi-epoch training and checkpoint promotion.
 - Formal paired win rate and confidence intervals for BCPolicy versus the fixed rule brain.
 - `GATHER` transfer coverage, history/belief memory, and end-to-end performance acceptance.
+- BC-v2 real G0/G1 generation, data locks, split audit, and candidate-coverage
+  acceptance.
 
 ## Not started
 
 - PPO/self-play training entrypoint.
 - Opponent pool, curriculum, Elo promotion, and bot-server deployment.
 - Competitive-strength claims.
+- BC-v2 real-data training and online adapter; it will not start before the
+  generation and leakage gates pass.
 
 ## How to interpret strength results
 

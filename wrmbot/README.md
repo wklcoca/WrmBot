@@ -61,6 +61,14 @@ contract、generation、trainer/code fingerprint 和 public commit SHA，支持 
 分开报告。入口只写独立诊断目录，不读取 test/player/v19 holdout，也不改变 checkpoint 选择；在
 冻结公开提交 SHA 且 epoch 0 完成前不得运行真实 checkpoint smoke。
 
+## BC-v2 synthetic preparation
+
+BC-v2 的 G0/G1/G2 契约、因果 materialization、循环/流式等价性、masked auxiliary heads
+以及 update-boundary recovery 已在 synthetic fixtures 上实现。恢复接口会保存完整的训练
+累加器、模型、优化器状态和 global step，并在断点处严格校验；它不读取 replay、标签、
+checkpoint 或 holdout。真实 BC-v2 generation、训练和线上适配仍需单独的数据锁、切分/泄漏
+审计与候选覆盖验收，不能由这些 smoke 结果推断实战强度。
+
 代码中的 `VERSION_AUDIT` 是版本门控的唯一注册表：v15/v16/v18/v19 为 `current_teacher_format`，v14 为历史序列化动作时序，v11/v13 为历史规则时代但不具备教师资格。详见 [`../docs/replay-version-audit.md`](../docs/replay-version-audit.md)。
 
 线上 `CandidatePipeline` 最多输出 47 个候选（五类各 9 个，加 `PASS/FREE_ACTION`）；各生成器保留每类 16 个的离线探索上限。这样在线候选数严格低于 48，同时不丢失离线分析的候选广度。
@@ -82,7 +90,7 @@ python tools/run_versioned_replay_semantics.py ../数据集/decoded ../数据集
 
 ## 当前验收基线
 
-- 公开仓库当前代码测试基线为 **225 项**；这是第一方单元/夹具测试数量，不代表私有
+- 公开仓库当前集成分支代码测试基线为 **476 项**；这是第一方单元/夹具测试数量，不代表私有
   replay 或训练数据评测。
 - 数据锁、分层采样、可注入策略、BC-v0 训练恢复和审计帧排除契约均有公开测试；
   真实 replay 语义、标签完整性、性能和配对胜率只在私有研究仓库按锁定数据运行。
