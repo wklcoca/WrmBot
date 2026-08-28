@@ -830,6 +830,31 @@ def _masked_mean(values: Any, mask: Any) -> tuple[Any, Any, Any]:
     return numerator / jnp.maximum(denominator, 1.0), numerator, denominator
 
 
+def _masked_candidate_loss(
+    candidate_logits: Any,
+    candidate_mask: Any,
+    positive_mask: Any,
+    supervision_mask: Any,
+) -> tuple[Any, Any, Any]:
+    """Compute the masked multi-positive candidate loss from checked tensors.
+
+    Keeping this calculation separate makes the direction of the
+    anti-``FREE_ACTION`` gradient explicit: when a semantic candidate is
+    positive, its probability contributes to ``positive_mass`` while the
+    sentinel does not.  The caller remains responsible for validating the
+    batch-level masks before invoking this helper.
+    """
+
+    masked_logits = jnp.where(candidate_mask > 0.0, candidate_logits, -1e9)
+    log_probs = jax.nn.log_softmax(masked_logits, axis=-1)
+    positive_mass = jnp.sum(
+        jnp.where(positive_mask > 0.0, jnp.exp(log_probs), 0.0),
+        axis=-1,
+    )
+    values = -jnp.log(jnp.maximum(positive_mass, 1e-8))
+    return _masked_mean(values, supervision_mask)
+
+
 def _bce_with_logits(logits: Any, targets: Any) -> Any:
     return jnp.maximum(logits, 0.0) - logits * targets + jnp.log1p(
         jnp.exp(-jnp.abs(logits))
@@ -855,23 +880,11 @@ def bcv2_loss(
     output = bcv2_forward_chunked(model, batch, chunk_size=chunk_size)
     supervision_mask = batch.step_mask * batch.loss_mask
 
-    candidate_logits = jnp.where(
-        batch.candidate_mask > 0.0,
+    candidate, candidate_num, candidate_den = _masked_candidate_loss(
         output.candidate_logits,
-        -1e9,
-    )
-    candidate_log_probs = jax.nn.log_softmax(candidate_logits, axis=-1)
-    positive_mass = jnp.sum(
-        jnp.where(
-            batch.positive_mask > 0.0,
-            jnp.exp(candidate_log_probs),
-            0.0,
-        ),
-        axis=-1,
-    )
-    candidate_values = -jnp.log(jnp.maximum(positive_mass, 1e-8))
-    candidate, candidate_num, candidate_den = _masked_mean(
-        candidate_values, supervision_mask
+        batch.candidate_mask,
+        batch.positive_mask,
+        supervision_mask,
     )
 
     flat_action_logits = jnp.where(

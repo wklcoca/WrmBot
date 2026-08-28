@@ -54,6 +54,11 @@ public worktree and `main`.
   explicit chunk boundaries.  The synthetic driver reports raw loss
   numerators/denominators and rejects non-finite updates; it does not create a
   formal checkpoint or generation.
+- The candidate-loss regression checks that a semantic positive receives a
+  negative logit gradient while the `FREE_ACTION` sentinel receives a positive
+  gradient, including when several semantic candidates are jointly positive.
+  This is a synthetic mathematical guard against reintroducing the
+  PASS/`FREE_ACTION` attractor; it does not measure real-data behavior.
 - The JIT performance candidate validates the same batch at the Python
   boundary, compiles only the update core, and reports explicit float32
   equivalence tolerances. It is not wired into the default driver and cannot
@@ -91,7 +96,7 @@ public worktree and `main`.
   model/training tests: `16 passed`; materialization tests: `8 passed`;
   end-to-end materialization/recovery/streaming smoke tests: `3 passed`;
   streaming-equivalence tests: `3 passed`.
-- Public full suite on the integration worktree: `485 passed` (including the
+- Public full suite on the integration worktree: `486 passed` (including the
   closed-loop, model/training, materialization, recovery, streaming, and JIT
   candidate follow-on tests).
 - A local synthetic run of the JIT benchmark (8 updates, hidden size 8,

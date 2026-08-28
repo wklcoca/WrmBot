@@ -36,6 +36,7 @@ from wrmbot.ml import (
     scheduled_history_source_mask,
 )
 from wrmbot.ml.bcv2_g1_features import BCV2G1FeatureFrame, BCV2G1MapRules
+from wrmbot.ml.bcv2_model import _masked_candidate_loss
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +244,43 @@ def test_loss_and_one_checked_update_keep_all_heads_finite() -> None:
     masked_loss = bcv2_loss(model, masked, chunk_size=2)
     assert float(masked_loss.event_denominator) == 0.0
     assert float(masked_loss.event) == 0.0
+
+
+def test_candidate_loss_pushes_free_action_down_for_semantic_positive() -> None:
+    logits = jnp.zeros((1, 1, 3), dtype=jnp.float32)
+    candidate_mask = jnp.ones_like(logits)
+    supervision_mask = jnp.ones((1, 1), dtype=jnp.float32)
+
+    def loss_for(
+        value: jnp.ndarray, positive_mask: jnp.ndarray
+    ) -> jnp.ndarray:
+        return _masked_candidate_loss(
+            value,
+            candidate_mask,
+            positive_mask,
+            supervision_mask,
+        )[0]
+
+    semantic_only = jnp.asarray([[[1.0, 0.0, 0.0]]], dtype=jnp.float32)
+    gradient = jax.grad(lambda value: loss_for(value, semantic_only))(logits)
+    # At equal logits, the semantic positive receives a negative gradient and
+    # every negative candidate—including FREE_ACTION—receives a positive one.
+    assert float(gradient[0, 0, 0]) < 0.0
+    assert float(gradient[0, 0, 1]) > 0.0
+    assert float(gradient[0, 0, 2]) > 0.0
+
+    multi_positive = jnp.asarray([[[1.0, 1.0, 0.0]]], dtype=jnp.float32)
+    multi_gradient = jax.grad(
+        lambda value: _masked_candidate_loss(
+            value,
+            candidate_mask,
+            multi_positive,
+            supervision_mask,
+        )[0]
+    )(logits)
+    assert float(multi_gradient[0, 0, 0]) < 0.0
+    assert float(multi_gradient[0, 0, 1]) < 0.0
+    assert float(multi_gradient[0, 0, 2]) > 0.0
 
 
 def test_checkpoint_roundtrip_is_byte_stable(tmp_path: Path) -> None:
