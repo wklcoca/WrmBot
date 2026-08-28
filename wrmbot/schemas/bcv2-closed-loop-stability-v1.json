@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wklcoca.github.io/WrmBot/schemas/bcv2-closed-loop-stability-v1.json",
+  "title": "BC-v2 closed-loop stability report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "version", "contract_sha256", "metrics", "gate", "safety"],
+  "properties": {
+    "protocol": {"const": "bcv2-closed-loop-stability-v1"},
+    "version": {"const": 1},
+    "contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trace_name",
+        "trace_sha256",
+        "frames",
+        "legal_nonpass_frames",
+        "requested_decisions",
+        "clean_requested_decisions",
+        "requested_pass",
+        "requested_pass_with_legal_nonpass",
+        "requested_nonpass",
+        "executed_frames",
+        "executed_moves",
+        "model_errors",
+        "executor_fallbacks",
+        "max_legal_pass_streak"
+      ],
+      "properties": {
+        "trace_name": {"type": "string", "minLength": 1},
+        "trace_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "frames": {"type": "integer", "minimum": 1},
+        "legal_nonpass_frames": {"type": "integer", "minimum": 0},
+        "teacher_action_frames": {"type": "integer", "minimum": 0},
+        "teacher_pass_frames": {"type": "integer", "minimum": 0},
+        "requested_decisions": {"type": "integer", "minimum": 0},
+        "clean_requested_decisions": {"type": "integer", "minimum": 0},
+        "requested_pass": {"type": "integer", "minimum": 0},
+        "requested_pass_rate": {"type": ["number", "null"]},
+        "requested_pass_with_legal_nonpass": {"type": "integer", "minimum": 0},
+        "legal_requested_pass_rate": {"type": ["number", "null"]},
+        "requested_nonpass": {"type": "integer", "minimum": 0},
+        "executed_frames": {"type": "integer", "minimum": 0},
+        "executed_moves": {"type": "integer", "minimum": 0},
+        "executed_move_rate": {"type": ["number", "null"]},
+        "model_errors": {"type": "integer", "minimum": 0},
+        "executor_fallbacks": {"type": "integer", "minimum": 0},
+        "history_teacher_frames": {"type": "integer", "minimum": 0},
+        "history_model_frames": {"type": "integer", "minimum": 0},
+        "max_legal_pass_streak": {"type": "integer", "minimum": 0},
+        "first_executed_move_turn": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pass", "max_allowed_legal_pass_streak", "failure_reasons"],
+      "properties": {
+        "pass": {"type": "boolean"},
+        "max_allowed_legal_pass_streak": {"type": "integer", "minimum": 0},
+        "failure_reasons": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_errors_separate", "executor_fallbacks_separate", "real_assets_opened", "holdout_open_attempts"],
+      "properties": {
+        "model_errors_separate": {"const": true},
+        "executor_fallbacks_separate": {"const": true},
+        "real_assets_opened": {"const": false},
+        "holdout_open_attempts": {"const": 0}
+      }
+    }
+  }
+}

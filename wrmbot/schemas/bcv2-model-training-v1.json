@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BC-v2 model and training contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "version",
+    "input",
+    "candidate_runtime_contract",
+    "heads",
+    "loss_weights",
+    "history",
+    "future_label_separation",
+    "boundary"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "bcv2-model-training-v1"
+    },
+    "version": {
+      "const": 1
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "causal_feature_contract",
+        "causal_feature_contract_sha256",
+        "feature_channels",
+        "position_channels",
+        "global_features",
+        "previous_action_features",
+        "candidate_feature_contract",
+        "candidate_feature_contract_sha256",
+        "candidate_feature_names",
+        "candidate_feature_scales",
+        "candidate_feature_dim",
+        "global_feature_names",
+        "global_feature_dim"
+      ],
+      "properties": {
+        "causal_feature_contract": {
+          "const": "bcv2-g1-feature-contract-v1"
+        },
+        "causal_feature_contract_sha256": {
+          "const": "36178a90dd93110c3aacbe5449114ae20438b51dff91a888a62d3aa2b7b1d194"
+        },
+        "feature_channels": {
+          "const": 5
+        },
+        "position_channels": {
+          "const": 2
+        },
+        "global_features": {
+          "const": 4
+        },
+        "previous_action_features": {
+          "const": 11
+        },
+        "candidate_feature_contract": {
+          "const": "bcv2-materialization-v1"
+        },
+        "candidate_feature_contract_sha256": {
+          "const": "ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d"
+        },
+        "candidate_feature_names": {
+          "const": [
+            "source_armies",
+            "movable_armies",
+            "capture_margin",
+            "fog_type",
+            "frontier_gain",
+            "source_risk",
+            "anchor_distance",
+            "is_leaf",
+            "target_armies",
+            "target_value",
+            "route_length",
+            "threat_distance",
+            "defense_margin",
+            "target_row",
+            "target_col",
+            "plan_type"
+          ]
+        },
+        "candidate_feature_scales": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "candidate_feature_dim": {
+          "const": 16
+        },
+        "global_feature_names": {
+          "const": [
+            "turn",
+            "visible_fraction",
+            "own_army",
+            "enemy_army"
+          ]
+        },
+        "global_feature_dim": {
+          "const": 4
+        }
+      }
+    },
+    "candidate_runtime_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_id",
+        "contract_sha256"
+      ],
+      "properties": {
+        "contract_id": {
+          "const": "candidate-runtime-contract-v2"
+        },
+        "contract_sha256": {
+          "const": "26a70e6e6401648bc3e387668ae50d37cde0d106d52f24a6ec1d94ff6c3716eb"
+        }
+      }
+    },
+    "heads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "action",
+        "value",
+        "g2_protocol",
+        "g2_event",
+        "g2_event_names",
+        "g2_home_risk"
+      ],
+      "properties": {
+        "candidate": {
+          "const": "masked_multi_positive_log_loss"
+        },
+        "action": {
+          "const": "masked_flattened_action_cross_entropy"
+        },
+        "value": {
+          "const": "masked_mean_squared_error"
+        },
+        "g2_protocol": {
+          "const": "bcv2-g2-auxiliary-protocol-v1"
+        },
+        "g2_event": {
+          "const": "bcv2-g2-auxiliary-target-v1"
+        },
+        "g2_event_names": {
+          "const": [
+            "ownership_change",
+            "army_change",
+            "contact"
+          ]
+        },
+        "g2_home_risk": {
+          "const": "masked_binary_cross_entropy_with_logits"
+        }
+      }
+    },
+    "loss_weights": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "action",
+        "value",
+        "event",
+        "home_risk"
+      ],
+      "properties": {
+        "candidate": {
+          "const": 1.0
+        },
+        "action": {
+          "const": 1.0
+        },
+        "value": {
+          "const": 0.25
+        },
+        "event": {
+          "const": 0.25
+        },
+        "home_risk": {
+          "const": 0.25
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "turn_zero",
+        "model_action_feedback",
+        "chunk_boundary",
+        "padding"
+      ],
+      "properties": {
+        "source": {
+          "const": "teacher_or_model_per_frame"
+        },
+        "turn_zero": {
+          "const": "teacher_initial_action"
+        },
+        "model_action_feedback": {
+          "const": "argmax_stop_gradient"
+        },
+        "chunk_boundary": {
+          "const": "hidden_and_feedback_stop_gradient"
+        },
+        "padding": {
+          "const": "zero_outputs_and_preserve_hidden"
+        }
+      }
+    },
+    "future_label_separation": {
+      "const": "g2_targets_never_enter_model_inputs"
+    },
+    "boundary": {
+      "const": "synthetic_only_no_real_generation_or_bcv1_checkpoint_mixing"
+    }
+  }
+}

@@ -20,9 +20,15 @@ created.
 | G1 | causal visible-only derived feature interface and tests | `8416c5b8f779f35021a6eadb09c0379e553808b3` | `36178a90dd93110c3aacbe5449114ae20438b51dff91a888a62d3aa2b7b1d194` |
 | G2 | future-outcome/event/home-risk target side channel and masked-loss interface | `88d30c0d14bfaea94ad2c6dbae02167586b369d5` | `ba3e5cd1ba380eaa9a7670d3bb5fe2ac6f847b07b46d077619a6716c0931871c` |
 | candidate/eval | coverage-only candidate runtime and behavior slices | `c504f1076e6933792766402fea19f6c1b04d057d` | `candidate-runtime-contract-v2` / `26a70e6e6401648bc3e387668ae50d37cde0d106d52f24a6ec1d94ff6c3716eb` |
+| closed-loop stability | synthetic teacher-forced/self-feedback comparison, PASS-collapse gate, deterministic scheduled-sampling plan | working tree (uncommitted follow-on) | `bcv2-closed-loop-stability-v1` / `bb9786bdc80e89b6da2c7893c42e65fbcfc15eb06148ff990f4514eda0a0d908` |
+| model/training prototype | independent G1-input recurrent model, G2 auxiliary heads, scheduled history feedback, masked loss and finite-checked synthetic updates | working tree (uncommitted follow-on) | `bcv2-model-training-v1` / `5163d9a3e14876802fe930ad265c054a5f1f65ea552218bcc861575d1e9b152f` |
+| tensor materialization | explicit RuleInput/G1/candidate bridge, fixed 16-column candidate layout, action encoding, causal history and trailing padding | working tree (uncommitted follow-on) | `bcv2-materialization-v1` / `ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d` |
+| streaming equivalence | explicit one-frame self-feedback state and offline recurrent-equivalence gate | working tree (uncommitted follow-on) | `bcv2-streaming-inference-v1` / `746e2bafb49670d6ae252c63e4f3eeb5210caa361623f0d41bbe1c6588153568` |
 
-The local integration branch combines these commits as four separate commits;
-it does not merge them into the shared public worktree or `main`.
+The local integration branch combines the four completed tracks as separate
+commits. The closed-loop, model/training, and tensor-materialization rows are
+follow-on synthetic-only changes in the working tree; they do not merge
+anything into the shared public worktree or `main`.
 
 ## Safety properties
 
@@ -36,14 +42,51 @@ it does not merge them into the shared public worktree or `main`.
   stable rank-prefix truncation, plan-id de-duplication, and fail-closed
   validation. It is explicitly coverage-only and not authorized for training
   or online policy use.
+- The closed-loop contract compares traces only when their turn and legal-
+  action envelopes match.  It reports clean requested PASS separately from
+  model errors and Executor fallback, and makes the teacher/model history
+  source explicit.  Its scheduled-sampling helper is a deterministic plan,
+  not a trainer or a real-data reader.
+- The model/training prototype is independent of BC-v1.  It consumes only
+  already-materialized G1 tensors, keeps G2 future labels on a separate
+  masked-supervision path, and detaches recurrent state/model feedback at
+  explicit chunk boundaries.  The synthetic driver reports raw loss
+  numerators/denominators and rejects non-finite updates; it does not create a
+  formal checkpoint or generation.
+- The tensor materializer binds every candidate feature scale and global
+  feature order, rejects out-of-range values instead of clipping, and builds
+  only observable action masks. Its collator pads trailing frames with zero
+  masks and preserves recurrent state; it has no replay or label reader.
+- The streaming helper carries only zero/reset hidden state and prior model
+  action feedback. It rejects discontinuous envelopes and has a direct
+  self-feedback equivalence check against the offline recurrence; it neither
+  selects an Executor action nor connects to a server.
+- `wrmbot/tools/run_bcv2_materialization_smoke.py` exercises the full
+  synthetic bridge: two causal sequences are materialized and collated, one
+  checked optimizer update is run, and every active output is decoded through
+  the same candidate/action masks. It also checks an atomic update-boundary
+  snapshot/reload against an uninterrupted second update. It writes only a
+  fenced `.codex-tmp` report/checkpoint and records the zero-real-asset
+  boundary; the report is described by
+  `wrmbot/schemas/bcv2-materialization-smoke-v1.json`.
+- `wrmbot/tools/run_bcv2_synthetic.py` is a fenced smoke CLI for reproducing
+  the interface and writing a clearly synthetic report/checkpoint under
+  `.codex-tmp`; it refuses other output roots.
 
 ## Verification
 
-- BC-v2 cross-track tests: `35 passed`.
-- Public full suite on the integration worktree: `437 passed in 343.29s`.
+- BC-v2 completed-track tests: `35 passed`; closed-loop follow-on tests: `7
+  passed`; model/training follow-on tests: `16 passed`; materialization tests:
+  `8 passed`; end-to-end materialization/recovery smoke tests: `3 passed`;
+  streaming-equivalence tests: `3 passed`.
+- Public full suite on the integration worktree: `474 passed` (including the
+  closed-loop, model/training, materialization, recovery, and streaming
+  follow-on tests).
 - `git diff --check`: passed.
-- All five isolated worktrees and the integration worktree are clean.
+- The four completed-track worktrees remain clean; the integration worktree
+  intentionally contains the uncommitted closed-loop follow-on.
 
 The next authorized step is a separate review of a real-data G0/G1
 generation. It must create a new generation, manifest, split audit, and
-protocol fingerprint before any G1 training. No such generation exists yet.
+protocol fingerprint before any G1/G2 training. No such generation exists yet;
+the model, materializer, and training prototype remain synthetic-only.

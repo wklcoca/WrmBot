@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic BC-v2 materialization end-to-end smoke report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol",
+    "synthetic",
+    "seed",
+    "hidden",
+    "chunk_size",
+    "contracts",
+    "materialization",
+    "training",
+    "selection",
+    "recovery",
+    "model_parameter_sha256",
+    "code_fingerprint",
+    "asset_boundary",
+    "model_file_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "protocol": {
+      "const": "bcv2-materialization-smoke-v1"
+    },
+    "synthetic": {
+      "const": true
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "hidden": {
+      "type": "integer",
+      "minimum": 8
+    },
+    "chunk_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "contracts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_sha256", "materialization_sha256"],
+      "properties": {
+        "model_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "materialization_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "materialization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence_lengths",
+        "batch_shape",
+        "candidate_counts",
+        "supervised_frames",
+        "padded_steps"
+      ],
+      "properties": {
+        "sequence_lengths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "integer", "minimum": 1}
+        },
+        "batch_shape": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["feature_grid", "candidate_features", "action_target"],
+          "properties": {
+            "feature_grid": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+            "candidate_features": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+            "action_target": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+          }
+        },
+        "candidate_counts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "integer", "minimum": 1}
+          }
+        },
+        "supervised_frames": {"type": "integer", "minimum": 1},
+        "padded_steps": {"type": "integer", "minimum": 0}
+      }
+    },
+    "training": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "optimizer_updates",
+        "pre_update_total_loss",
+        "post_update_total_loss",
+        "losses_finite",
+        "gradients_finite",
+        "updates_finite",
+        "parameters_finite",
+        "forward_outputs_finite"
+      ],
+      "properties": {
+        "optimizer_updates": {"const": 1},
+        "pre_update_total_loss": {"type": "number"},
+        "post_update_total_loss": {"type": "number"},
+        "losses_finite": {"const": true},
+        "gradients_finite": {"const": true},
+        "updates_finite": {"const": true},
+        "parameters_finite": {"const": true},
+        "forward_outputs_finite": {"const": true}
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frames", "observably_legal_actions", "selected_plan_types"],
+      "properties": {
+        "frames": {"type": "integer", "minimum": 1},
+        "observably_legal_actions": {"type": "integer", "minimum": 1},
+        "selected_plan_types": {
+          "type": "object",
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "snapshot", "roundtrip", "resumed_update"],
+      "properties": {
+        "schema": {"const": "bcv2-synthetic-recovery-v1"},
+        "snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "epoch",
+            "next_update",
+            "total_updates",
+            "global_step",
+            "config_sha256",
+            "model_parameter_sha256",
+            "asset_boundary"
+          ],
+          "properties": {
+            "epoch": {"const": 0},
+            "next_update": {"const": 1},
+            "total_updates": {"const": 2},
+            "global_step": {"const": 1},
+            "config_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "model_parameter_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "asset_boundary": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["synthetic", "real_assets_opened", "holdout_open_attempts"],
+              "properties": {
+                "synthetic": {"const": true},
+                "real_assets_opened": {"const": 0},
+                "holdout_open_attempts": {"const": 0}
+              }
+            }
+          }
+        },
+        "roundtrip": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "loaded",
+            "model_max_abs_difference",
+            "optimizer_max_abs_difference",
+            "model_equal",
+            "optimizer_equal"
+          ],
+          "properties": {
+            "loaded": {"const": true},
+            "model_max_abs_difference": {"const": 0},
+            "optimizer_max_abs_difference": {"const": 0},
+            "model_equal": {"const": true},
+            "optimizer_equal": {"const": true}
+          }
+        },
+        "resumed_update": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "finite",
+            "model_max_abs_difference",
+            "optimizer_max_abs_difference",
+            "model_equal_atol_1e-6",
+            "optimizer_equal",
+            "optimizer_equal_atol_1e-6",
+            "control_model_parameter_sha256",
+            "resumed_model_parameter_sha256",
+            "control_total_loss",
+            "resumed_total_loss"
+          ],
+          "properties": {
+            "finite": {"const": true},
+            "model_max_abs_difference": {"type": "number", "minimum": 0, "maximum": 0.000001},
+            "optimizer_max_abs_difference": {"type": "number", "minimum": 0, "maximum": 0.000001},
+            "model_equal_atol_1e-6": {"const": true},
+            "optimizer_equal": {"type": "boolean"},
+            "optimizer_equal_atol_1e-6": {"const": true},
+            "control_model_parameter_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "resumed_model_parameter_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "control_total_loss": {"type": "number"},
+            "resumed_total_loss": {"type": "number"}
+          }
+        }
+      }
+    },
+    "model_parameter_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "model_file_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "code_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "asset_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["real_assets_opened", "holdout_open_attempts", "formal_generation_written"],
+      "properties": {
+        "real_assets_opened": {"const": 0},
+        "holdout_open_attempts": {"const": 0},
+        "formal_generation_written": {"const": false}
+      }
+    }
+  }
+}

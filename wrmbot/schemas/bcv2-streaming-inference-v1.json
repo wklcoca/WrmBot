@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BC-v2 offline streaming inference contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "version",
+    "model_contract_sha256",
+    "materialization_contract_sha256",
+    "history",
+    "equivalence",
+    "boundary"
+  ],
+  "properties": {
+    "protocol": {"const": "bcv2-streaming-inference-v1"},
+    "version": {"const": 1},
+    "model_contract_sha256": {
+      "const": "5163d9a3e14876802fe930ad265c054a5f1f65ea552218bcc861575d1e9b152f"
+    },
+    "materialization_contract_sha256": {
+      "const": "ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d"
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_zero",
+        "later_turns",
+        "teacher_previous_action",
+        "episode_reset"
+      ],
+      "properties": {
+        "turn_zero": {"const": "canonical_pass_and_zero_hidden"},
+        "later_turns": {"const": "previous_model_action_feedback_only"},
+        "teacher_previous_action": {"const": "ignored_by_streaming_inference"},
+        "episode_reset": {"const": "explicit_begin_bcv2_stream"}
+      }
+    },
+    "equivalence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offline_reference", "logit_tolerance", "candidate_logits"],
+      "properties": {
+        "offline_reference": {
+          "const": "bcv2_forward_with_model_history_after_turn_zero"
+        },
+        "logit_tolerance": {"const": 0.000001},
+        "candidate_logits": {"const": "compare_only_active_frame_candidates"}
+      }
+    },
+    "boundary": {
+      "const": "offline_materialized_frames_only_no_executor_or_network"
+    }
+  }
+}

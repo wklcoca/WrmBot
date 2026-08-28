@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BC-v2 synthetic tensor materialization contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "version",
+    "g1_contract",
+    "candidate_contract",
+    "candidate_features",
+    "global_features",
+    "action_encoding",
+    "padding",
+    "history",
+    "boundary"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "bcv2-materialization-v1"
+    },
+    "version": {
+      "const": 1
+    },
+    "g1_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256", "channels"],
+      "properties": {
+        "id": {
+          "const": "bcv2-g1-feature-contract-v1"
+        },
+        "sha256": {
+          "const": "36178a90dd93110c3aacbe5449114ae20438b51dff91a888a62d3aa2b7b1d194"
+        },
+        "channels": {
+          "const": 5
+        }
+      }
+    },
+    "candidate_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256"],
+      "properties": {
+        "id": {
+          "const": "candidate-runtime-contract-v2"
+        },
+        "sha256": {
+          "const": "26a70e6e6401648bc3e387668ae50d37cde0d106d52f24a6ec1d94ff6c3716eb"
+        }
+      }
+    },
+    "candidate_features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "names",
+        "dimension",
+        "rule_feature_scales",
+        "target_coordinates",
+        "plan_type",
+        "out_of_range"
+      ],
+      "properties": {
+        "names": {
+          "const": [
+            "source_armies",
+            "movable_armies",
+            "capture_margin",
+            "fog_type",
+            "frontier_gain",
+            "source_risk",
+            "anchor_distance",
+            "is_leaf",
+            "target_armies",
+            "target_value",
+            "route_length",
+            "threat_distance",
+            "defense_margin",
+            "target_row",
+            "target_col",
+            "plan_type"
+          ]
+        },
+        "dimension": {
+          "const": 16
+        },
+        "rule_feature_scales": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source_armies",
+            "movable_armies",
+            "capture_margin",
+            "fog_type",
+            "frontier_gain",
+            "source_risk",
+            "anchor_distance",
+            "is_leaf",
+            "target_armies",
+            "target_value",
+            "route_length",
+            "threat_distance",
+            "defense_margin"
+          ],
+          "properties": {
+            "source_armies": {"const": 128.0},
+            "movable_armies": {"const": 128.0},
+            "capture_margin": {"const": 128.0},
+            "fog_type": {"const": 2.0},
+            "frontier_gain": {"const": 4.0},
+            "source_risk": {"const": 128.0},
+            "anchor_distance": {"const": 64.0},
+            "is_leaf": {"const": 1.0},
+            "target_armies": {"const": 128.0},
+            "target_value": {"const": 4.0},
+            "route_length": {"const": 64.0},
+            "threat_distance": {"const": 64.0},
+            "defense_margin": {"const": 128.0}
+          }
+        },
+        "target_coordinates": {
+          "const": "row_and_col_divided_by_max_dimension_minus_one"
+        },
+        "plan_type": {
+          "const": "enum_index_divided_by_number_of_plan_types_minus_one"
+        },
+        "out_of_range": {
+          "const": "reject_not_clip"
+        }
+      }
+    },
+    "global_features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["names", "turn_scale", "army_scale", "visibility"],
+      "properties": {
+        "names": {
+          "const": ["turn", "visible_fraction", "own_army", "enemy_army"]
+        },
+        "turn_scale": {
+          "const": 2048.0
+        },
+        "army_scale": {
+          "const": 128.0
+        },
+        "visibility": {
+          "const": "visible_cells_only"
+        }
+      }
+    },
+    "action_encoding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["classes", "class_zero", "classes_one_to_eight", "row_col"],
+      "properties": {
+        "classes": {"const": 9},
+        "class_zero": {"const": "canonical_pass"},
+        "classes_one_to_eight": {"const": "full_then_split_direction_order"},
+        "row_col": {"const": "source_cell_normalized_by_spatial_extent"}
+      }
+    },
+    "padding": {
+      "const": "trailing_zero_step_and_loss_masks"
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn_zero", "model_feedback"],
+      "properties": {
+        "turn_zero": {"const": "teacher_pass_only"},
+        "model_feedback": {"const": "explicit_source_flag_only"}
+      }
+    },
+    "boundary": {
+      "const": "synthetic_only_no_real_generation_or_checkpoint_mixing"
+    }
+  }
+}
