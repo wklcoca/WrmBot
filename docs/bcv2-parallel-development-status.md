@@ -25,12 +25,11 @@ created.
 | tensor materialization | explicit RuleInput/G1/candidate bridge, fixed 16-column candidate layout, action encoding, causal history and trailing padding | integrated at `ece9849` | `bcv2-materialization-v1` / `ad3dacb4dcfdb621e236a2270da4e5a825d0c13d3e32179c36c37fb073f93d6d` |
 | streaming equivalence | explicit one-frame self-feedback state and offline recurrent-equivalence gate | integrated at `ece9849` | `bcv2-streaming-inference-v1` / `746e2bafb49670d6ae252c63e4f3eeb5210caa361623f0d41bbe1c6588153568` |
 | update-boundary recovery | complete synthetic train accumulator, strict mid-epoch resume arguments, and callback contract | `cc88736` | `bcv2-synthetic-recovery-v1` |
-| JIT performance candidate | isolated single-update `eqx.filter_jit` path, finite gates, semantic regression, and synthetic benchmark | working-tree follow-on | `bcv2-jit-candidate-benchmark-v1` |
+| JIT performance candidate | isolated single-update `eqx.filter_jit` path, finite gates, semantic regression, fixed time buckets, and synthetic benchmark | local fixed-bucket milestone | `bcv2-jit-candidate-benchmark-v1` |
 
-The local integration branch combines the four completed tracks as separate
-commits. The closed-loop, model/training, and tensor-materialization rows are
-follow-on synthetic-only changes in the working tree; they do not merge
-anything into the shared public worktree or `main`.
+The local integration branch combines the completed tracks as separate
+commits. All additions remain synthetic-only and isolated from the shared
+public worktree and `main`.
 
 ## Safety properties
 
@@ -86,7 +85,7 @@ anything into the shared public worktree or `main`.
   model/training tests: `16 passed`; materialization tests: `8 passed`;
   end-to-end materialization/recovery/streaming smoke tests: `3 passed`;
   streaming-equivalence tests: `3 passed`.
-- Public full suite on the integration worktree: `480 passed` (including the
+- Public full suite on the integration worktree: `483 passed` (including the
   closed-loop, model/training, materialization, recovery, streaming, and JIT
   candidate follow-on tests).
 - A local synthetic run of the JIT benchmark (8 updates, hidden size 8,
@@ -96,10 +95,14 @@ anything into the shared public worktree or `main`.
   absolute difference was about `4.9e-3` after eight updates; this is a
   profiling result, not a qualification or a claim about real-data
   throughput.
+- The optional cross-bucket smoke (lengths 3/33/65/4) compiled exactly three
+  buckets (32/64/128), kept all four updates finite, and reported a final
+  model difference of `6.1e-4` versus the unpadded reference. This confirms
+  bucket selection/padding behavior only; it is not evidence that a ROCm
+  production run will compile in the same time.
 - `git diff --check`: passed.
-- The completed-track worktrees remain clean; the integration worktree contains
-  the committed update-boundary recovery changes and the uncommitted JIT
-  performance candidate until its tests and review are complete.
+- The integration worktree is intended to remain clean after the fixed-bucket
+  follow-on is committed; the shared public worktree remains untouched.
 
 The next authorized step is a separate review of a real-data G0/G1
 generation. It must create a new generation, manifest, split audit, and

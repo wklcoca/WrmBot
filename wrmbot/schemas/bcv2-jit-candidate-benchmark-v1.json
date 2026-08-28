@@ -24,6 +24,7 @@
     "reference": { "type": "object" },
     "jit_candidate": { "type": "object" },
     "equivalence": { "type": "object" },
+    "bucketed": { "type": "object" },
     "code_fingerprint": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"

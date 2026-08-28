@@ -20,6 +20,16 @@ python wrmbot/tools/benchmark_bcv2_jit.py `
   --chunk-size 2
 ```
 
+要检查不同序列长度的固定桶命中和首次编译成本，可加
+`--bucketed`；该模式使用合成长度 3、33、65、4，故会跨越 32/64/128
+桶边界：
+
+```powershell
+python wrmbot/tools/benchmark_bcv2_jit.py `
+  --output .codex-tmp/bcv2-jit-bucketed.json `
+  --updates 8 --bucketed
+```
+
 ROCm/JAX 环境可在同一命令前设置
 `JAX_PLATFORMS=rocm` 和
 `JAX_DEFAULT_MATMUL_PRECISION=highest`。报告分别记录首次编译加一次更新的

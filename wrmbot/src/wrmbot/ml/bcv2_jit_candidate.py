@@ -9,7 +9,7 @@ replays, create generations, or authorize a real-data trainer.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import equinox as eqx
 import jax
@@ -28,6 +28,7 @@ from .bcv2_model import (
 
 _BATCH_FIELDS = tuple(BCV2SequenceBatch.__dataclass_fields__)
 _LOSS_FIELDS = tuple(BCV2Loss.__dataclass_fields__)
+DEFAULT_BCV2_TIME_BUCKETS = (32, 64, 128, 256, 512, 1024, 2048)
 
 
 def _unchecked_batch(arrays: tuple[Any, ...]) -> BCV2SequenceBatch:
@@ -67,6 +68,63 @@ def _block(value: Any) -> None:
     for leaf in jax.tree_util.tree_leaves(value):
         if hasattr(leaf, "block_until_ready"):
             leaf.block_until_ready()
+
+
+def select_bcv2_time_bucket(
+    length: int,
+    buckets: Iterable[int] = DEFAULT_BCV2_TIME_BUCKETS,
+) -> int:
+    """Return the smallest fixed time bucket containing ``length``."""
+
+    if type(length) is not int or length < 1:
+        raise ValueError("bcv2 sequence length must be a positive integer")
+    values = tuple(buckets)
+    if not values or any(type(item) is not int or item < 1 for item in values):
+        raise ValueError("bcv2 time buckets must be positive integers")
+    if tuple(sorted(set(values))) != values:
+        raise ValueError("bcv2 time buckets must be strictly increasing")
+    for bucket in values:
+        if length <= bucket:
+            return bucket
+    raise ValueError(f"bcv2 sequence length {length} exceeds largest bucket {values[-1]}")
+
+
+def pad_bcv2_sequence_batch(
+    batch: BCV2SequenceBatch,
+    target_time_steps: int,
+) -> BCV2SequenceBatch:
+    """Pad only the trailing time axis, preserving all effective masks."""
+
+    if not isinstance(batch, BCV2SequenceBatch):
+        raise TypeError("bcv2_jit_batch_required")
+    if type(target_time_steps) is not int or target_time_steps < batch.time_steps:
+        raise ValueError("invalid_bcv2_target_time_steps")
+    if target_time_steps == batch.time_steps:
+        return batch
+
+    def pad(value: Any) -> Any:
+        value = jnp.asarray(value)
+        padding = [(0, 0), (0, target_time_steps - batch.time_steps)]
+        padding.extend((0, 0) for _ in range(value.ndim - 2))
+        return jnp.pad(value, padding)
+
+    values = {
+        name: pad(getattr(batch, name))
+        for name in _BATCH_FIELDS
+    }
+    return BCV2SequenceBatch(**values)
+
+
+def bucket_bcv2_sequence_batch(
+    batch: BCV2SequenceBatch,
+    buckets: Iterable[int] = DEFAULT_BCV2_TIME_BUCKETS,
+) -> tuple[int, BCV2SequenceBatch]:
+    """Choose and apply one deterministic fixed time bucket."""
+
+    if not isinstance(batch, BCV2SequenceBatch):
+        raise TypeError("bcv2_jit_batch_required")
+    bucket = select_bcv2_time_bucket(batch.time_steps, buckets)
+    return bucket, pad_bcv2_sequence_batch(batch, bucket)
 
 
 def make_bcv2_jitted_train_step(
@@ -172,6 +230,44 @@ def make_bcv2_jitted_train_step(
     return checked
 
 
+def make_bcv2_bucketed_jitted_train_step(
+    optimizer: Any,
+    *,
+    chunk_size: int = 32,
+    buckets: Iterable[int] = DEFAULT_BCV2_TIME_BUCKETS,
+) -> Callable[[BCV2Model, Any, BCV2SequenceBatch], BCV2StepResult]:
+    """Build a cached JIT candidate with one executable per time bucket.
+
+    The wrapper keeps the reference update ordering: every call still performs
+    exactly one optimizer update.  Only trailing zero-mask padding and the
+    compiled executable selection happen at this boundary.  ``buckets`` is
+    copied and validated once so later mutation by a caller cannot silently
+    change the compilation contract.
+    """
+
+    normalized_buckets = tuple(buckets)
+    # Validate the bucket contract even before the first batch arrives.
+    select_bcv2_time_bucket(1, normalized_buckets)
+    compiled: dict[int, Callable[..., BCV2StepResult]] = {}
+
+    def checked(
+        model: BCV2Model,
+        optimizer_state: Any,
+        batch: BCV2SequenceBatch,
+    ) -> BCV2StepResult:
+        bucket, padded = bucket_bcv2_sequence_batch(batch, normalized_buckets)
+        step = compiled.get(bucket)
+        if step is None:
+            step = make_bcv2_jitted_train_step(
+                optimizer,
+                chunk_size=chunk_size,
+            )
+            compiled[bucket] = step
+        return step(model, optimizer_state, padded)
+
+    return checked
+
+
 def bcv2_train_step_jitted_candidate(
     model: BCV2Model,
     optimizer: Any,
@@ -194,6 +290,11 @@ def bcv2_train_step_jitted_candidate(
 
 
 __all__ = [
+    "DEFAULT_BCV2_TIME_BUCKETS",
+    "bucket_bcv2_sequence_batch",
     "bcv2_train_step_jitted_candidate",
     "make_bcv2_jitted_train_step",
+    "make_bcv2_bucketed_jitted_train_step",
+    "pad_bcv2_sequence_batch",
+    "select_bcv2_time_bucket",
 ]

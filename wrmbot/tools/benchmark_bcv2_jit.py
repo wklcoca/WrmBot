@@ -26,8 +26,11 @@ from wrmbot.ml import (
     BCV2_EVENT_CLASSES,
     BCV2Model,
     BCV2SequenceBatch,
+    DEFAULT_BCV2_TIME_BUCKETS,
+    bucket_bcv2_sequence_batch,
     bcv2_parameter_sha256,
     bcv2_train_step,
+    make_bcv2_bucketed_jitted_train_step,
     make_bcv2_jitted_train_step,
 )
 
@@ -161,6 +164,7 @@ def run_benchmark(
     hidden: int,
     time_steps: int,
     chunk_size: int,
+    bucketed: bool = False,
 ) -> dict[str, Any]:
     if type(updates) is not int or updates < 1:
         raise ValueError("updates must be positive")
@@ -221,7 +225,7 @@ def run_benchmark(
         candidate_loss = float(result.losses.total)
     timed_seconds = time.perf_counter() - timed_started
 
-    return {
+    report: dict[str, Any] = {
         "schema": 1,
         "protocol": PROTOCOL,
         "synthetic": True,
@@ -286,6 +290,117 @@ def run_benchmark(
             "formal_generation_created": False,
         },
     }
+    if bucketed:
+        report["bucketed"] = _run_bucketed_benchmark(
+            updates=updates,
+            seed=seed,
+            hidden=hidden,
+            chunk_size=chunk_size,
+            buckets=DEFAULT_BCV2_TIME_BUCKETS,
+        )
+    return report
+
+
+def _run_bucketed_benchmark(
+    *,
+    updates: int,
+    seed: int,
+    hidden: int,
+    chunk_size: int,
+    buckets: tuple[int, ...],
+) -> dict[str, Any]:
+    """Measure one cached executable per fixed time bucket on synthetic data."""
+
+    # Deliberately cross bucket boundaries so a cloud run can reveal compile
+    # count and per-bucket cost instead of exercising only the first bucket.
+    lengths = (3, 33, 65, 4)
+    sequence = tuple(
+        _batch(seed + index, time_steps=lengths[index % len(lengths)])
+        for index in range(updates)
+    )
+    optimizer = optax.adam(1e-3)
+    reference_model = BCV2Model(
+        hidden=hidden,
+        candidate_features=16,
+        key=jax.random.PRNGKey(seed + 200),
+    )
+    reference_state = optimizer.init(reference_model)
+    reference_started = time.perf_counter()
+    reference_losses: list[float] = []
+    for batch in sequence:
+        result = bcv2_train_step(
+            reference_model,
+            optimizer,
+            reference_state,
+            batch,
+            chunk_size=chunk_size,
+        )
+        _block(result)
+        reference_model, reference_state = result.model, result.optimizer_state
+        reference_losses.append(float(result.losses.total))
+    reference_seconds = time.perf_counter() - reference_started
+
+    candidate_model = BCV2Model(
+        hidden=hidden,
+        candidate_features=16,
+        key=jax.random.PRNGKey(seed + 200),
+    )
+    candidate_state = optimizer.init(candidate_model)
+    candidate_step = make_bcv2_bucketed_jitted_train_step(
+        optimizer,
+        chunk_size=chunk_size,
+        buckets=buckets,
+    )
+    bucket_counts: dict[str, int] = {}
+    compile_seconds: dict[str, float] = {}
+    warm_seconds: list[float] = []
+    candidate_losses: list[float] = []
+    total_started = time.perf_counter()
+    for batch in sequence:
+        bucket, _padded = bucket_bcv2_sequence_batch(batch, buckets)
+        key = str(bucket)
+        first_for_bucket = key not in compile_seconds
+        tick = time.perf_counter()
+        result = candidate_step(candidate_model, candidate_state, batch)
+        _block(result)
+        elapsed = time.perf_counter() - tick
+        candidate_model, candidate_state = result.model, result.optimizer_state
+        candidate_losses.append(float(result.losses.total))
+        bucket_counts[key] = bucket_counts.get(key, 0) + 1
+        if first_for_bucket:
+            compile_seconds[key] = elapsed
+        else:
+            warm_seconds.append(elapsed)
+    total_seconds = time.perf_counter() - total_started
+    return {
+        "sequence_lengths": list(lengths),
+        "buckets": list(buckets),
+        "bucket_counts": dict(sorted(bucket_counts.items())),
+        "compile_seconds_by_bucket": dict(sorted(compile_seconds.items())),
+        "compile_count": len(compile_seconds),
+        "updates": updates,
+        "reference_seconds": reference_seconds,
+        "reference_seconds_per_update": reference_seconds / updates,
+        "candidate_total_seconds": total_seconds,
+        "candidate_warm_seconds_per_update": (
+            float(np.mean(warm_seconds)) if warm_seconds else None
+        ),
+        "reference_final_loss": reference_losses[-1],
+        "candidate_final_loss": candidate_losses[-1],
+        "final_loss_abs_difference": abs(
+            reference_losses[-1] - candidate_losses[-1]
+        ),
+        "model_max_abs_difference": _max_tree_difference(
+            reference_model, candidate_model
+        ),
+        "optimizer_state_max_abs_difference": _max_tree_difference(
+            reference_state, candidate_state
+        ),
+        "all_finite": bool(
+            np.all(np.isfinite(reference_losses))
+            and np.all(np.isfinite(candidate_losses))
+        ),
+    }
 
 
 def main() -> int:
@@ -296,6 +411,11 @@ def main() -> int:
     parser.add_argument("--hidden", type=int, default=8)
     parser.add_argument("--time-steps", type=int, default=4)
     parser.add_argument("--chunk-size", type=int, default=2)
+    parser.add_argument(
+        "--bucketed",
+        action="store_true",
+        help="also measure variable synthetic lengths with fixed time buckets",
+    )
     args = parser.parse_args()
     output = _require_output(args.output)
     report = run_benchmark(
@@ -304,6 +424,7 @@ def main() -> int:
         hidden=args.hidden,
         time_steps=args.time_steps,
         chunk_size=args.chunk_size,
+        bucketed=args.bucketed,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     _write_json(output, report)

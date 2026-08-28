@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,8 +17,13 @@ from wrmbot.ml import (
     BCV2_EVENT_CLASSES,
     BCV2Model,
     BCV2SequenceBatch,
+    bcv2_forward,
+    bucket_bcv2_sequence_batch,
     bcv2_train_step,
+    make_bcv2_bucketed_jitted_train_step,
     make_bcv2_jitted_train_step,
+    pad_bcv2_sequence_batch,
+    select_bcv2_time_bucket,
 )
 
 
@@ -186,3 +193,88 @@ def test_jitted_candidate_rejects_invalid_boundary_inputs() -> None:
     candidate_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
     with pytest.raises(TypeError, match="bcv2_jit_batch_required"):
         candidate_step(model, state, object())  # type: ignore[arg-type]
+
+
+def test_time_bucket_padding_preserves_effective_masks() -> None:
+    batch = _batch(time_steps=5, padded_tail=2)
+    assert select_bcv2_time_bucket(5, (4, 8)) == 8
+    bucket, padded = bucket_bcv2_sequence_batch(batch, (4, 8))
+    assert bucket == 8
+    assert padded.time_steps == 8
+    np.testing.assert_array_equal(
+        np.asarray(padded.step_mask[:, : batch.time_steps]),
+        np.asarray(batch.step_mask),
+    )
+    assert float(jnp.sum(padded.step_mask)) == float(jnp.sum(batch.step_mask))
+    assert float(jnp.sum(padded.loss_mask)) == float(jnp.sum(batch.loss_mask))
+    assert bool(jnp.all(padded.step_mask[:, batch.time_steps :] == 0.0))
+    with pytest.raises(ValueError, match="invalid_bcv2_target_time_steps"):
+        pad_bcv2_sequence_batch(batch, 4)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        select_bcv2_time_bucket(3, (8, 4))
+
+
+def test_bucketed_callable_reuses_one_step_per_bucket_and_matches_reference() -> None:
+    model, optimizer, state = _model_and_state()
+    bucketed = make_bcv2_bucketed_jitted_train_step(
+        optimizer,
+        chunk_size=2,
+        buckets=(4, 8),
+    )
+    short = _batch(time_steps=3)
+    long = _batch(time_steps=5, padded_tail=1)
+    short_result = bucketed(model, state, short)
+    long_result = bucketed(short_result.model, short_result.optimizer_state, long)
+    reference_short = bcv2_train_step(model, optimizer, state, short, chunk_size=2)
+    reference_long = bcv2_train_step(
+        reference_short.model,
+        optimizer,
+        reference_short.optimizer_state,
+        long,
+        chunk_size=2,
+    )
+    assert _max_tree_difference(long_result.model, reference_long.model) <= 2e-3
+    assert _max_tree_difference(
+        long_result.optimizer_state, reference_long.optimizer_state
+    ) <= 2e-5
+    np.testing.assert_allclose(
+        np.asarray(long_result.losses.total),
+        np.asarray(reference_long.losses.total),
+        atol=1e-5,
+        rtol=1e-5,
+    )
+
+
+def test_time_bucket_padding_is_inert_with_model_history_feedback() -> None:
+    source = _batch(time_steps=5)
+    source = replace(
+        source,
+        history_source=jnp.asarray([[0.0, 1.0, 1.0, 1.0, 1.0]], dtype=jnp.float32),
+    )
+    bucket, padded = bucket_bcv2_sequence_batch(source, (8, 16))
+    assert bucket == 8
+    model, _optimizer, _state = _model_and_state()
+    original = bcv2_forward(model, source, chunk_size=2)
+    expanded = bcv2_forward(model, padded, chunk_size=2)
+    for left, right in zip(
+        (
+            original.candidate_logits,
+            original.action_logits,
+            original.value,
+            original.event_logits,
+            original.home_risk_logits,
+        ),
+        (
+            expanded.candidate_logits,
+            expanded.action_logits,
+            expanded.value,
+            expanded.event_logits,
+            expanded.home_risk_logits,
+        ),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(left),
+            np.asarray(right)[:, : source.time_steps],
+            atol=1e-6,
+            rtol=1e-6,
+        )
