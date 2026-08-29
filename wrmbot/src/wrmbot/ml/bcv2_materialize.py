@@ -349,6 +349,24 @@ class BCV2MaterializedFrame:
         plan_ids = tuple(item.plan_id for item in self.candidate_plans)
         if len(set(plan_ids)) != len(plan_ids):
             raise BCV2MaterializationError("duplicate_candidate_plan_id")
+        pass_indices = tuple(
+            index
+            for index, plan in enumerate(self.candidate_plans)
+            if plan.plan_type is PlanType.PASS
+        )
+        free_indices = tuple(
+            index
+            for index, plan in enumerate(self.candidate_plans)
+            if plan.plan_type is PlanType.FREE_ACTION
+        )
+        if len(pass_indices) != 1 or len(free_indices) != 1:
+            raise BCV2MaterializationError(
+                "pass_free_action_sentinel_missing_or_duplicated"
+            )
+        if pass_indices[0] != len(self.candidate_plans) - 1 or free_indices[0] != len(
+            self.candidate_plans
+        ) - 2:
+            raise BCV2MaterializationError("sentinel_order_mismatch")
         require_candidate_runtime_contract_v2(
             self.candidate_contract_id, self.candidate_contract_sha256
         )
@@ -484,24 +502,28 @@ def materialize_bcv2_frame(
 
     plans = tuple(entry.plan for entry in candidate_result.entries)
     plan_ids = tuple(plan.plan_id for plan in plans)
-    if loss_mask and positive_plan_ids is None:
-        # The guard above makes this non-optional on supervised frames. Keep
-        # the local check explicit so the mapping helper never receives an
-        # ambiguous ``None`` value.
-        if teacher_action is None:
-            raise BCV2MaterializationError("supervised_teacher_action_required")
-        raw_positive_ids = positive_bcv2_plan_ids_for_action(
+    allowed_positive_ids: tuple[str, ...] = ()
+    if loss_mask:
+        # Derive the checked action-compatible set even when a caller supplies
+        # explicit IDs.  Otherwise an accidental semantic+FREE_ACTION pair
+        # could bypass the anti-collapse label invariant.
+        assert teacher_action is not None
+        allowed_positive_ids = positive_bcv2_plan_ids_for_action(
             state, candidate_result, teacher_action
         )
+    if positive_plan_ids is None:
+        raw_positive_ids = allowed_positive_ids
     else:
-        raw_positive_ids = tuple(
-            () if positive_plan_ids is None else positive_plan_ids
-        )
+        raw_positive_ids = tuple(positive_plan_ids)
     if any(not isinstance(item, str) for item in raw_positive_ids):
         raise BCV2MaterializationError("positive_plan_id_must_be_string")
     positive_ids = raw_positive_ids
     if len(set(positive_ids)) != len(positive_ids) or any(item not in plan_ids for item in positive_ids):
         raise BCV2MaterializationError("positive_plan_id_not_in_candidates")
+    if loss_mask and any(item not in allowed_positive_ids for item in positive_ids):
+        raise BCV2MaterializationError("positive_plan_id_action_mismatch")
+    if loss_mask and not positive_ids:
+        raise BCV2MaterializationError("supervised_positive_plan_required")
     positive = np.asarray([float(plan_id in positive_ids) for plan_id in plan_ids], dtype=np.float32)
     if not loss_mask:
         positive[:] = 0.0
@@ -560,8 +582,10 @@ def positive_bcv2_plan_ids_for_action(
 ) -> tuple[str, ...]:
     """Derive fail-closed candidate positives from one teacher action.
 
-    A semantic candidate is positive whenever it contains the observed
-    non-PASS action.  ``FREE_ACTION`` is positive only when no semantic
+    A semantic candidate is positive whenever its *first* action is the
+    observed non-PASS action.  The executor commits only that first step;
+    matching a later step would assign credit to a plan that cannot explain
+    the teacher decision at this frame.  ``FREE_ACTION`` is positive only when no semantic
     candidate represents that action.  A canonical PASS action maps only to
     the PASS sentinel.  Keeping this mapping in one checked helper prevents a
     real-data generator from accidentally labelling both a semantic plan and
@@ -602,7 +626,7 @@ def positive_bcv2_plan_ids_for_action(
         entry
         for entry in entries
         if entry.plan.plan_type not in (PlanType.PASS, PlanType.FREE_ACTION)
-        and teacher_action in entry.plan.actions
+        and entry.plan.first_action == teacher_action
     )
     if semantic_matches:
         return tuple(entry.plan.plan_id for entry in semantic_matches)

@@ -28,10 +28,12 @@ targets separately from model inputs:
 - home-risk target: whether `home_lost` occurs in the next eight turns.
 
 Event and home-risk labels that are unavailable in the future window are
-censored with mask `0`; they are not guessed as negative. The current turn is
-not included in its own future window. No target field is added to an
-observation or belief input. `strip_bcv2_g2_target_fields` is a defensive
-synthetic/integration helper for checking this separation.
+censored with mask `0`; they are not guessed as negative. If any record in the
+eligible future suffix is missing the required label, the whole target for
+that task/frame is censored. The current turn is not included in its own
+future window. No target field is added to an observation or belief input.
+`strip_bcv2_g2_target_fields` is a defensive synthetic/integration helper for
+checking this separation.
 
 ## Loss and denominator contract
 

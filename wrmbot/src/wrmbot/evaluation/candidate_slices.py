@@ -27,6 +27,7 @@ class CandidateEvaluationError(ValueError):
 class EvaluationSlice(str, Enum):
     OPENING = "opening"
     PRE_CONTACT = "pre_contact"
+    NO_CONTACT = "no_contact"
     FIRST_CONTACT = "first_contact"
     DEFENSE = "defense"
     TERMINATION = "termination"
@@ -214,6 +215,7 @@ class CandidateEvaluationReport:
                 "illegal_action_count": 0,
                 "requested_pass_excludes_model_error": True,
                 "model_error_excludes_requested_pass": True,
+                "executor_fallback_excludes_requested_pass": True,
                 "executor_fallback_is_separate": True,
             },
         }
@@ -271,7 +273,7 @@ def _contains_action(
     if action.is_pass:
         return any(candidate.plan_type is PlanType.PASS for candidate in candidates)
     return any(
-        action in candidate.actions
+        candidate.first_action == action
         for candidate in candidates
         if candidate.plan_type is not PlanType.FREE_ACTION
     )
@@ -308,8 +310,13 @@ def evaluate_candidate_slices(
                 counter.teacher_action_covered += 1
         if sample.model_error is not None:
             counter.model_error += 1
-        elif sample.requested_plan_type is PlanType.PASS:
-            # This branch is deliberately after model_error classification.
+        elif (
+            not sample.executor_fallback
+            and sample.requested_plan_type is PlanType.PASS
+        ):
+            # This branch is deliberately after model_error classification;
+            # Executor fallback is also excluded so a fallback can never be
+            # reclassified as a clean requested PASS.
             counter.requested_pass += 1
         if sample.executed_action is not None and not sample.executed_action.is_pass:
             counter.executed_move += 1
@@ -336,7 +343,7 @@ def _synthetic_plan(
 
 
 def synthetic_candidate_slice_fixtures() -> tuple[EvaluationSample, ...]:
-    """Return minimal license-safe fixtures for five behavior slices.
+    """Return minimal license-safe fixtures for six behavior slices.
 
     These records contain no map, replay, player, label, checkpoint, or
     holdout data.  They exist solely to verify metric separation and report
@@ -362,6 +369,15 @@ def synthetic_candidate_slice_fixtures() -> tuple[EvaluationSample, ...]:
             EvaluationSlice.PRE_CONTACT,
             (_synthetic_plan(PlanType.PASS, pass_action),),
             legal,
+            teacher_action=pass_action,
+            requested_plan_type=PlanType.PASS,
+            requested_action=pass_action,
+            executed_action=pass_action,
+        ),
+        EvaluationSample(
+            EvaluationSlice.NO_CONTACT,
+            (_synthetic_plan(PlanType.PASS, pass_action),),
+            frozenset((pass_action,)),
             teacher_action=pass_action,
             requested_plan_type=PlanType.PASS,
             requested_action=pass_action,

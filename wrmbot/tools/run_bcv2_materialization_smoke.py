@@ -241,6 +241,8 @@ def _recovery_probe(
     ).hexdigest()
     with tempfile.TemporaryDirectory(prefix="bcv2-materialization-recovery-") as temp_root:
         destination = Path(temp_root) / "snapshot"
+        active = np.asarray(batch.step_mask) > 0.5
+        source = np.asarray(batch.history_source)
         metadata = write_bcv2_recovery(
             destination,
             model=first.model,
@@ -251,8 +253,19 @@ def _recovery_probe(
             global_step=1,
             config_sha256=config_sha256,
             accumulator={
-                "updates": 1,
-                "total_loss": float(first.losses.total),
+                "candidate_numerator": float(first.losses.candidate_numerator),
+                "candidate_denominator": float(first.losses.candidate_denominator),
+                "action_numerator": float(first.losses.action_numerator),
+                "action_denominator": float(first.losses.action_denominator),
+                "value_numerator": float(first.losses.value_numerator),
+                "value_denominator": float(first.losses.value_denominator),
+                "event_numerator": float(first.losses.event_numerator),
+                "event_denominator": float(first.losses.event_denominator),
+                "home_risk_numerator": float(first.losses.home_risk_numerator),
+                "home_risk_denominator": float(first.losses.home_risk_denominator),
+                "optimizer_updates": 1,
+                "history_teacher_frames": int(np.sum((source <= 0.5) & active)),
+                "history_model_frames": int(np.sum((source > 0.5) & active)),
             },
         )
         template_model = BCV2Model(

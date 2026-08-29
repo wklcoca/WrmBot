@@ -23,7 +23,8 @@ rather than silently reusing a prior recurrent state.
 canonical PASS feedback vector. `bcv2_stream_step` accepts exactly the next
 turn's `BCV2MaterializedFrame`, uses only the carried hidden state and prior
 model action feedback, then produces the following state. It rejects turn,
-player, board-shape, candidate-feature, and episode-start discontinuities.
+player, board-shape, candidate-feature, episode-start, and hidden-dimension
+discontinuities before model execution.
 
 The training-side `teacher_previous_action` field is deliberately ignored by
 streaming inference. It cannot alter an online action after turn zero. The

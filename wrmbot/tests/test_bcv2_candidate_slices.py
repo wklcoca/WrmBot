@@ -18,12 +18,13 @@ def test_synthetic_slices_cover_all_behavior_phases_and_are_deterministic() -> N
     assert set(report["slices"]) == {
         "opening",
         "pre_contact",
+        "no_contact",
         "first_contact",
         "defense",
         "termination",
     }
     assert first.sha256 == second.sha256
-    assert report["totals"]["requested_pass"] == 1
+    assert report["totals"]["requested_pass"] == 2
     assert report["totals"]["executed_move"] == 3
     assert report["totals"]["model_error"] == 1
     assert report["totals"]["executor_fallback"] == 1
@@ -83,5 +84,21 @@ def test_candidate_error_is_separate_from_model_error_and_pass() -> None:
     report = evaluate_candidate_slices((sample,)).as_dict()
     assert report["totals"]["candidate_error"] == 1
     assert report["totals"]["model_error"] == 0
+    assert report["totals"]["requested_pass"] == 0
+    assert report["totals"]["executor_fallback"] == 1
+
+
+def test_executor_fallback_is_never_counted_as_requested_pass() -> None:
+    pass_action = PrimitiveAction.pass_turn()
+    sample = EvaluationSample(
+        EvaluationSlice.TERMINATION,
+        (),
+        frozenset((pass_action,)),
+        requested_plan_type=PlanType.PASS,
+        requested_action=pass_action,
+        executed_action=pass_action,
+        executor_fallback=True,
+    )
+    report = evaluate_candidate_slices((sample,)).as_dict()
     assert report["totals"]["requested_pass"] == 0
     assert report["totals"]["executor_fallback"] == 1

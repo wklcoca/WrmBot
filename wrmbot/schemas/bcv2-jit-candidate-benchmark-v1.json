@@ -9,6 +9,7 @@
     "synthetic",
     "config",
     "environment",
+    "data_preparation",
     "reference",
     "jit_candidate",
     "equivalence",
@@ -21,8 +22,10 @@
     "synthetic": { "const": true },
     "config": { "type": "object" },
     "environment": { "type": "object" },
+    "data_preparation": { "type": "object" },
     "reference": { "type": "object" },
     "jit_candidate": { "type": "object" },
+    "block_candidate": { "type": "object" },
     "equivalence": { "type": "object" },
     "bucketed": { "type": "object" },
     "code_fingerprint": {

@@ -65,7 +65,38 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "accumulator": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_numerator",
+        "candidate_denominator",
+        "action_numerator",
+        "action_denominator",
+        "value_numerator",
+        "value_denominator",
+        "event_numerator",
+        "event_denominator",
+        "home_risk_numerator",
+        "home_risk_denominator",
+        "optimizer_updates",
+        "history_teacher_frames",
+        "history_model_frames"
+      ],
+      "properties": {
+        "candidate_numerator": {"type": "number", "minimum": 0},
+        "candidate_denominator": {"type": "number", "minimum": 0},
+        "action_numerator": {"type": "number", "minimum": 0},
+        "action_denominator": {"type": "number", "minimum": 0},
+        "value_numerator": {"type": "number", "minimum": 0},
+        "value_denominator": {"type": "number", "minimum": 0},
+        "event_numerator": {"type": "number", "minimum": 0},
+        "event_denominator": {"type": "number", "minimum": 0},
+        "home_risk_numerator": {"type": "number", "minimum": 0},
+        "home_risk_denominator": {"type": "number", "minimum": 0},
+        "optimizer_updates": {"type": "integer", "minimum": 0},
+        "history_teacher_frames": {"type": "integer", "minimum": 0},
+        "history_model_frames": {"type": "integer", "minimum": 0}
+      }
     },
     "asset_boundary": {
       "type": "object",

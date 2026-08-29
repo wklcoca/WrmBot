@@ -253,6 +253,28 @@ def _validate_label_sequence(
         previous_turn = turn
 
 
+def _future_window_target(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    start: int,
+    stop: int,
+    field: str,
+) -> tuple[float, float]:
+    """Return an event target only when the available window is complete.
+
+    A window shortened by the end of an episode is still a valid, observable
+    suffix (the target means "in the next available turns").  In contrast,
+    an explicit ``None`` inside that suffix censors the task: treating known
+    zeros as a negative target would leak an unjustified conclusion from the
+    missing future label.
+    """
+
+    values = tuple(_optional_binary(records[index], field) for index in range(start, stop))
+    if not values or any(value is None for value in values):
+        return 0.0, 0.0
+    return float(any(values)), 1.0
+
+
 def build_bcv2_g2_targets(
     label_records: Iterable[Mapping[str, Any]],
     *,
@@ -303,28 +325,22 @@ def build_bcv2_g2_targets(
         start = index + 1
         stop = min(length, start + schema.event_horizon)
         for event_index, field in enumerate(schema.event_fields):
-            future = tuple(
-                _optional_binary(records[position], field)
-                for position in range(start, stop)
+            target, mask = _future_window_target(
+                records, start=start, stop=stop, field=field
             )
-            known = tuple(value for value in future if value is not None)
-            if known:
-                event_target[index, event_index] = float(any(known))
-                event_mask[index, event_index] = 1.0
+            event_target[index, event_index] = target
+            event_mask[index, event_index] = mask
 
     home_target = np.zeros((length,), dtype=np.float32)
     home_mask = np.zeros((length,), dtype=np.float32)
     for index in range(length):
         start = index + 1
         stop = min(length, start + schema.home_risk_horizon)
-        future = tuple(
-            _optional_binary(records[position], schema.home_risk_field)
-            for position in range(start, stop)
+        target, mask = _future_window_target(
+            records, start=start, stop=stop, field=schema.home_risk_field
         )
-        known = tuple(value for value in future if value is not None)
-        if known:
-            home_target[index] = float(any(known))
-            home_mask[index] = 1.0
+        home_target[index] = target
+        home_mask[index] = mask
 
     return BCV2G2TargetBatch(
         schema=schema,

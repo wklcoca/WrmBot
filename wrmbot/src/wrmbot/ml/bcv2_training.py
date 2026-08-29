@@ -248,6 +248,51 @@ class BCV2SyntheticTrainingResult:
         }
 
 
+def probe_bcv2_optimizer_learning_rate(
+    optimizer: Any,
+    learning_rate: float,
+    *,
+    rtol: float = 0.05,
+) -> float:
+    """Behaviorally bind an external Optax optimizer to the config lr.
+
+    ``BCV2SyntheticTrainingConfig.learning_rate`` is provenance metadata; the
+    driver cannot read hyperparameters out of an arbitrary Optax
+    transformation because they live in update closures.  This probe instead
+    measures one update on a scalar ``param=0``/``gradient=1`` leaf.  For the
+    common constant-lr families (sgd, momentum sgd, adam, adamw, rmsprop,
+    lion) the first-step magnitude equals the learning rate, and evaluating
+    at ``param=0`` keeps decoupled weight decay from polluting the estimate.
+    A transform that behaves differently fails closed, so callers using an
+    exotic schedule should not enable the probe.  Returns the measured rate.
+    """
+
+    if type(learning_rate) not in (int, float) or not isfinite(
+        float(learning_rate)
+    ) or float(learning_rate) <= 0.0:
+        raise BCV2TrainingError("invalid_bcv2_probe_learning_rate")
+    if type(rtol) is not float or not isfinite(rtol) or rtol < 0.0:
+        raise BCV2TrainingError("invalid_bcv2_probe_rtol")
+    if not hasattr(optimizer, "update") or not callable(optimizer.update):
+        raise BCV2TrainingError("invalid_bcv2_probe_optimizer")
+    target = float(learning_rate)
+    param = jnp.zeros((), dtype=jnp.float32)
+    gradient = jnp.ones((), dtype=jnp.float32)
+    try:
+        state = optimizer.init(param)
+        updates, _ = optimizer.update(gradient, state, param)
+    except Exception as exc:
+        raise BCV2TrainingError("bcv2_learning_rate_probe_failed") from exc
+    measured = float(jnp.max(jnp.abs(jnp.asarray(updates, dtype=jnp.float32))))
+    if not isfinite(measured):
+        raise BCV2TrainingError("non_finite_bcv2_learning_rate_probe")
+    if measured <= 0.0 or abs(measured - target) > rtol * target:
+        raise BCV2TrainingError(
+            "bcv2_optimizer_learning_rate_mismatch"
+        )
+    return measured
+
+
 def _batch_tuple(
     values: Iterable[BCV2SequenceBatch], name: str
 ) -> tuple[BCV2SequenceBatch, ...]:
@@ -280,7 +325,11 @@ def _empty_aggregate() -> dict[str, float | int]:
 
 
 def _add_loss(
-    accumulator: dict[str, float | int], loss: BCV2Loss, *, history_source: Any
+    accumulator: dict[str, float | int],
+    loss: BCV2Loss,
+    *,
+    history_source: Any,
+    step_mask: Any,
 ) -> None:
     for name in (
         "candidate_numerator",
@@ -297,12 +346,16 @@ def _add_loss(
         accumulator[name] = float(accumulator[name]) + _finite_scalar(
             getattr(loss, name), name
         )
-    accumulator["history_model_frames"] = int(accumulator["history_model_frames"]) + int(
-        jnp.sum(history_source > 0.5)
-    )
-    accumulator["history_teacher_frames"] = int(accumulator["history_teacher_frames"]) + int(
-        jnp.sum(history_source <= 0.5)
-    )
+    active = jnp.asarray(step_mask) > 0.5
+    source = jnp.asarray(history_source)
+    if source.shape != active.shape:
+        raise BCV2TrainingError("bcv2_history_source_step_mask_shape_mismatch")
+    accumulator["history_model_frames"] = int(
+        accumulator["history_model_frames"]
+    ) + int(jnp.sum((source > 0.5) & active))
+    accumulator["history_teacher_frames"] = int(
+        accumulator["history_teacher_frames"]
+    ) + int(jnp.sum((source <= 0.5) & active))
 
 
 def _finish_aggregate(accumulator: dict[str, float | int]) -> BCV2AggregateMetrics:
@@ -386,6 +439,7 @@ def run_bcv2_synthetic_training(
     initial_train_accumulator: Mapping[str, Any] | None = None,
     update_callback: UpdateCallback | None = None,
     recovery_callback: RecoveryCallback | None = None,
+    verify_learning_rate: bool = False,
 ) -> BCV2SyntheticTrainingResult:
     """Run deterministic synthetic epochs with explicit history feedback.
 
@@ -395,12 +449,22 @@ def run_bcv2_synthetic_training(
     generation.  ``start_update`` is the number of already-completed train
     batches in the first epoch.  When it is nonzero, the complete
     ``initial_train_accumulator`` from that boundary is required.
+    ``verify_learning_rate`` optionally fails closed when the supplied
+    optimizer's measured first-step magnitude does not match
+    ``config.learning_rate``; it is opt-in because schedule-based or exotic
+    transforms legitimately fail the constant-rate probe.
     """
 
     if not isinstance(model, BCV2Model):
         raise BCV2TrainingError("invalid_bcv2_training_model")
     if not isinstance(config, BCV2SyntheticTrainingConfig):
         raise BCV2TrainingError("invalid_bcv2_training_config")
+    if type(verify_learning_rate) is not bool:
+        raise BCV2TrainingError("invalid_bcv2_verify_learning_rate")
+    if verify_learning_rate:
+        probe_bcv2_optimizer_learning_rate(
+            optimizer, config.learning_rate
+        )
     if type(start_epoch) is not int or start_epoch < 0:
         raise BCV2TrainingError("invalid_bcv2_start_epoch")
     if type(global_step) is not int or global_step < 0:
@@ -461,11 +525,17 @@ def run_bcv2_synthetic_training(
                 and result.gradients_finite
                 and result.updates_finite
                 and result.parameters_finite
+                and result.optimizer_state_finite
             ):
                 raise BCV2TrainingError("bcv2_training_finite_gate_failed")
             current_model = result.model
             current_optimizer_state = result.optimizer_state
-            _add_loss(train_accumulator, result.losses, history_source=source)
+            _add_loss(
+                train_accumulator,
+                result.losses,
+                history_source=source,
+                step_mask=batch.step_mask,
+            )
             train_accumulator["optimizer_updates"] = int(
                 train_accumulator["optimizer_updates"]
             ) + 1
@@ -500,7 +570,12 @@ def run_bcv2_synthetic_training(
                 current_model, teacher_batch, chunk_size=config.chunk_size
             )
             _block(losses)
-            _add_loss(validation_accumulator, losses, history_source=teacher_source)
+            _add_loss(
+                validation_accumulator,
+                losses,
+                history_source=teacher_source,
+                step_mask=batch.step_mask,
+            )
         history.append(
             BCV2SyntheticEpoch(
                 epoch=epoch_number,
@@ -527,5 +602,6 @@ __all__ = [
     "BCV2_TRAINING_PROTOCOL",
     "BCV2_TRAINING_PROTOCOL_VERSION",
     "RecoveryCallback",
+    "probe_bcv2_optimizer_learning_rate",
     "run_bcv2_synthetic_training",
 ]

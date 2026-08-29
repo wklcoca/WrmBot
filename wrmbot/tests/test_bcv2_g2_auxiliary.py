@@ -108,6 +108,35 @@ def test_target_builder_uses_future_labels_and_censors_unknown_windows() -> None
     assert np.all(np.asarray(result.value_mask) == 0.0)
     assert np.all(np.asarray(result.event_mask[:, 2]) == 0.0)
 
+    # A partially censored future suffix cannot be treated as a known negative
+    # window.  The affected event and home-risk tasks must both be masked.
+    partial = [
+        {
+            "schema": BCV2_G2_TARGET_SCHEMA,
+            "version": 1,
+            "turn": 0,
+            "contact": 0,
+            "home_lost": 0,
+        },
+        {
+            "schema": BCV2_G2_TARGET_SCHEMA,
+            "version": 1,
+            "turn": 1,
+            "contact": None,
+            "home_lost": None,
+        },
+        {
+            "schema": BCV2_G2_TARGET_SCHEMA,
+            "version": 1,
+            "turn": 2,
+            "contact": 0,
+            "home_lost": 0,
+        },
+    ]
+    partial_result = build_bcv2_g2_targets(partial)
+    assert np.asarray(partial_result.event_mask[:, 2]).tolist() == [0.0, 1.0, 0.0]
+    assert np.asarray(partial_result.home_risk_mask).tolist() == [0.0, 1.0, 0.0]
+
 
 def test_target_builder_never_reads_or_mutates_observation_input() -> None:
     records = _labels()

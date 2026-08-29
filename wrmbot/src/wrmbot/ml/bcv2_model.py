@@ -573,11 +573,26 @@ class BCV2SequenceBatch:
             raise BCV2ModelError("event_mask_shape_mismatch")
         if bool(jnp.any(arrays["loss_mask"] > arrays["step_mask"])):
             raise BCV2ModelError("loss_mask_exceeds_step_mask")
+        if bool(jnp.any(arrays["episode_start"] > arrays["step_mask"])):
+            raise BCV2ModelError("episode_start_on_padding")
         if bool(jnp.any(arrays["history_source"][:, 0] > 0.0)):
             raise BCV2ModelError("turn_zero_model_history_forbidden")
+        if bool(
+            jnp.any(
+                (arrays["episode_start"] > 0.5)
+                & (arrays["history_source"] > 0.5)
+            )
+        ):
+            raise BCV2ModelError("episode_start_model_history_forbidden")
         # Every active frame has at least one legal action and candidate.  A
         # padded frame may be all zero and contributes no loss.
         active = arrays["step_mask"] > 0.5
+        # Padding is a trailing-only representation. Allowing an active frame
+        # after an inactive one would make recurrent history depend on an
+        # ambiguous gap and invalidate fixed-bucket equivalence.
+        seen_inactive = jnp.cumsum((~active).astype(jnp.int32), axis=1) > 0
+        if bool(jnp.any(active & seen_inactive)):
+            raise BCV2ModelError("active_frame_after_padding")
         if bool(jnp.any(jnp.sum(arrays["action_mask"], axis=(2, 3, 4)) < active)):
             raise BCV2ModelError("active_frame_missing_legal_action")
         if bool(jnp.any(jnp.sum(arrays["candidate_mask"], axis=2) < active)):
@@ -958,6 +973,13 @@ def _finite_leaves(value: Any) -> bool:
     return bool(leaves) and all(bool(jnp.all(jnp.isfinite(item))) for item in leaves)
 
 
+def _finite_array_tree(value: Any) -> bool:
+    """Check array leaves in a state tree; empty state trees are valid."""
+
+    leaves = jax.tree_util.tree_leaves(eqx.filter(value, eqx.is_array))
+    return all(bool(jnp.all(jnp.isfinite(item))) for item in leaves)
+
+
 @dataclass(frozen=True, slots=True)
 class BCV2StepResult:
     model: BCV2Model
@@ -967,6 +989,7 @@ class BCV2StepResult:
     gradients_finite: bool
     updates_finite: bool
     parameters_finite: bool
+    optimizer_state_finite: bool = True
 
 
 def bcv2_train_step(
@@ -980,6 +1003,8 @@ def bcv2_train_step(
     """Run one fail-closed optimizer update on an already-materialized batch."""
 
     _validate_forward_model(model, batch)
+    if not _finite_array_tree(optimizer_state):
+        raise BCV2TrainingError("non_finite_bcv2_optimizer_state")
 
     def objective(value: BCV2Model) -> Any:
         return bcv2_loss(value, batch, chunk_size=chunk_size).total
@@ -996,6 +1021,9 @@ def bcv2_train_step(
     updates_finite = _finite_leaves(eqx.filter(updates, eqx.is_array))
     if not updates_finite:
         raise BCV2TrainingError("non_finite_bcv2_updates")
+    optimizer_state_finite = _finite_array_tree(next_optimizer_state)
+    if not optimizer_state_finite:
+        raise BCV2TrainingError("non_finite_bcv2_optimizer_state")
     next_model = eqx.apply_updates(model, updates)
     parameters_finite = _finite_leaves(eqx.filter(next_model, eqx.is_array))
     if not parameters_finite:
@@ -1023,6 +1051,7 @@ def bcv2_train_step(
         gradients_finite=gradients_finite,
         updates_finite=updates_finite,
         parameters_finite=parameters_finite,
+        optimizer_state_finite=optimizer_state_finite,
     )
 
 

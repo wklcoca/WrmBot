@@ -17,13 +17,17 @@ from wrmbot.ml import (
     BCV2_EVENT_CLASSES,
     BCV2Model,
     BCV2SequenceBatch,
+    BCV2TrainingError,
     bcv2_forward,
     bucket_bcv2_sequence_batch,
     bcv2_train_step,
+    make_bcv2_bucketed_jitted_train_block,
     make_bcv2_bucketed_jitted_train_step,
     make_bcv2_jitted_train_step,
+    load_bcv2_recovery,
     pad_bcv2_sequence_batch,
     select_bcv2_time_bucket,
+    write_bcv2_recovery,
 )
 
 
@@ -115,6 +119,67 @@ def _model_and_state() -> tuple[BCV2Model, object, object]:
     return model, optimizer, optimizer.init(model)
 
 
+def _nan_state_optimizer() -> optax.GradientTransformation:
+    base = optax.adam(1e-3)
+
+    def init_fn(params):
+        return base.init(params)
+
+    def update_fn(updates, state, params=None, **extra_args):
+        next_updates, next_state = base.update(
+            updates, state, params, **extra_args
+        )
+
+        def poison(value):
+            array = jnp.asarray(value)
+            if jnp.issubdtype(array.dtype, jnp.floating):
+                return jnp.full_like(array, jnp.nan)
+            return value
+
+        return next_updates, jax.tree_util.tree_map(poison, next_state)
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
+def _empty_recovery_accumulator() -> dict[str, float | int]:
+    return {
+        "candidate_numerator": 0.0,
+        "candidate_denominator": 0.0,
+        "action_numerator": 0.0,
+        "action_denominator": 0.0,
+        "value_numerator": 0.0,
+        "value_denominator": 0.0,
+        "event_numerator": 0.0,
+        "event_denominator": 0.0,
+        "home_risk_numerator": 0.0,
+        "home_risk_denominator": 0.0,
+        "optimizer_updates": 0,
+        "history_teacher_frames": 0,
+        "history_model_frames": 0,
+    }
+
+
+def _add_recovery_loss(
+    accumulator: dict[str, float | int], loss: object
+) -> None:
+    for name in (
+        "candidate_numerator",
+        "candidate_denominator",
+        "action_numerator",
+        "action_denominator",
+        "value_numerator",
+        "value_denominator",
+        "event_numerator",
+        "event_denominator",
+        "home_risk_numerator",
+        "home_risk_denominator",
+    ):
+        accumulator[name] = float(accumulator[name]) + float(
+            getattr(loss, name)
+        )
+    accumulator["optimizer_updates"] = int(accumulator["optimizer_updates"]) + 1
+
+
 def test_jitted_candidate_matches_reference_step() -> None:
     batch = _batch()
     model, optimizer, state = _model_and_state()
@@ -126,6 +191,7 @@ def test_jitted_candidate_matches_reference_step() -> None:
     assert candidate.gradients_finite
     assert candidate.updates_finite
     assert candidate.parameters_finite
+    assert candidate.optimizer_state_finite
     for field in (
         "total",
         "candidate",
@@ -167,6 +233,148 @@ def test_jitted_callable_is_deterministic_after_compilation() -> None:
     assert float(left.losses.total) == float(right.losses.total)
 
 
+def test_donated_jitted_candidate_allows_cached_batch_reuse() -> None:
+    """Donation must not invalidate a caller-owned cached synthetic batch."""
+
+    batch = _batch()
+    model, optimizer, state = _model_and_state()
+    candidate_step = make_bcv2_jitted_train_step(
+        optimizer,
+        chunk_size=2,
+        donate_buffers=True,
+    )
+
+    first = candidate_step(model, state, batch)
+    second = candidate_step(first.model, first.optimizer_state, batch)
+
+    assert first.losses_finite and second.losses_finite
+    assert first.optimizer_state_finite and second.optimizer_state_finite
+    assert np.isfinite(float(second.losses.total))
+
+
+def test_donated_jitted_candidate_allows_optimizer_state_reuse() -> None:
+    """Donation must not invalidate a caller-owned optimizer-state tree.
+
+    The compiled core donates every argument except the model, so without a
+    defensive copy the caller's original optimizer-state buffers would be
+    freed on device backends.  Reusing the original state must reproduce the
+    reference update exactly.
+    """
+
+    batch = _batch()
+    model, optimizer, state = _model_and_state()
+    candidate_step = make_bcv2_jitted_train_step(
+        optimizer,
+        chunk_size=2,
+        donate_buffers=True,
+    )
+
+    donated = candidate_step(model, state, batch)
+    reference = bcv2_train_step(model, optimizer, state, batch, chunk_size=2)
+    reused = candidate_step(model, state, batch)
+
+    assert _max_tree_difference(donated.model, reference.model) <= 2e-3
+    assert _max_tree_difference(reused.model, reference.model) <= 2e-3
+    assert _max_tree_difference(
+        donated.optimizer_state, reference.optimizer_state
+    ) <= 1e-8
+    assert _max_tree_difference(
+        reused.optimizer_state, reference.optimizer_state
+    ) <= 1e-8
+
+
+def test_donated_block_candidate_allows_optimizer_state_reuse() -> None:
+    """The block candidate must also copy its donatable optimizer state."""
+
+    model, optimizer, state = _model_and_state()
+    block = make_bcv2_bucketed_jitted_train_block(
+        optimizer,
+        block_size=2,
+        chunk_size=2,
+        donate_buffers=True,
+    )
+
+    donated = block(model, state, (_batch(), _batch()))
+    reference_model = model
+    reference_state = state
+    for _ in range(2):
+        updated = bcv2_train_step(
+            reference_model, optimizer, reference_state, _batch(), chunk_size=2
+        )
+        reference_model = updated.model
+        reference_state = updated.optimizer_state
+    reused = block(model, state, (_batch(), _batch()))
+
+    assert donated.losses_finite and reused.losses_finite
+    assert _max_tree_difference(donated.model, reference_model) <= 2e-3
+    assert _max_tree_difference(reused.model, reference_model) <= 2e-3
+
+
+def test_jitted_update_boundary_recovery_matches_uninterrupted(tmp_path) -> None:
+    """A restarted JIT callable must preserve model, optimizer, and sums."""
+
+    batches = tuple(_batch() for _ in range(8))
+    initial_model, optimizer, initial_state = _model_and_state()
+
+    control_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
+    control_model, control_state = initial_model, initial_state
+    control_accumulator = _empty_recovery_accumulator()
+    for batch in batches:
+        result = control_step(control_model, control_state, batch)
+        control_model, control_state = result.model, result.optimizer_state
+        _add_recovery_loss(control_accumulator, result.losses)
+
+    interrupted_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
+    interrupted_model, interrupted_state = initial_model, initial_state
+    interrupted_accumulator = _empty_recovery_accumulator()
+    for batch in batches[:4]:
+        result = interrupted_step(interrupted_model, interrupted_state, batch)
+        interrupted_model, interrupted_state = result.model, result.optimizer_state
+        _add_recovery_loss(interrupted_accumulator, result.losses)
+
+    recovery_root = tmp_path / "jit-recovery"
+    write_bcv2_recovery(
+        recovery_root,
+        model=interrupted_model,
+        optimizer_state=interrupted_state,
+        epoch=0,
+        next_update=4,
+        total_updates=len(batches),
+        global_step=4,
+        config_sha256="a" * 64,
+        accumulator=interrupted_accumulator,
+    )
+    restored = load_bcv2_recovery(
+        recovery_root,
+        model_template=initial_model,
+        optimizer_template=initial_state,
+        expected_epoch=0,
+        expected_next_update=4,
+        expected_total_updates=len(batches),
+        expected_global_step=4,
+        expected_config_sha256="a" * 64,
+    )
+    assert restored.metadata["accumulator"] == interrupted_accumulator
+
+    resumed_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
+    resumed_model, resumed_state = restored.model, restored.optimizer_state
+    resumed_accumulator = dict(restored.metadata["accumulator"])
+    for batch in batches[4:]:
+        result = resumed_step(resumed_model, resumed_state, batch)
+        resumed_model, resumed_state = result.model, result.optimizer_state
+        _add_recovery_loss(resumed_accumulator, result.losses)
+
+    tolerance = 1e-3 if jax.default_backend() == "gpu" else 1e-6
+    assert _max_tree_difference(resumed_model, control_model) <= tolerance
+    assert _max_tree_difference(resumed_state, control_state) <= tolerance
+    for name, expected in control_accumulator.items():
+        actual = resumed_accumulator[name]
+        if isinstance(expected, int):
+            assert actual == expected
+        else:
+            np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
 def test_jitted_candidate_preserves_padding_denominators() -> None:
     batch = _batch(time_steps=5, padded_tail=2)
     model, optimizer, state = _model_and_state()
@@ -193,6 +401,30 @@ def test_jitted_candidate_rejects_invalid_boundary_inputs() -> None:
     candidate_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
     with pytest.raises(TypeError, match="bcv2_jit_batch_required"):
         candidate_step(model, state, object())  # type: ignore[arg-type]
+
+
+def test_jitted_candidate_rejects_nonfinite_optimizer_state() -> None:
+    model, _optimizer, _state = _model_and_state()
+    optimizer = _nan_state_optimizer()
+    state = optimizer.init(model)
+
+    with pytest.raises(BCV2TrainingError, match="non_finite_bcv2_optimizer_state"):
+        bcv2_train_step(model, optimizer, state, _batch(), chunk_size=2)
+    candidate_step = make_bcv2_jitted_train_step(optimizer, chunk_size=2)
+    with pytest.raises(BCV2TrainingError, match="non_finite_bcv2_optimizer_state"):
+        candidate_step(model, state, _batch())
+
+
+def test_jitted_block_rejects_nonfinite_optimizer_state() -> None:
+    model, _optimizer, _state = _model_and_state()
+    optimizer = _nan_state_optimizer()
+    state = optimizer.init(model)
+    block = make_bcv2_bucketed_jitted_train_block(
+        optimizer, block_size=2, chunk_size=2, buckets=(4, 8)
+    )
+
+    with pytest.raises(BCV2TrainingError, match="non_finite_bcv2_block_optimizer_state"):
+        block(model, state, (_batch(), _batch()))
 
 
 def test_time_bucket_padding_preserves_effective_masks() -> None:
@@ -278,3 +510,102 @@ def test_time_bucket_padding_is_inert_with_model_history_feedback() -> None:
             atol=1e-6,
             rtol=1e-6,
         )
+
+
+def test_jitted_block_preserves_sequential_update_order_and_recovery_boundary(
+    tmp_path,
+) -> None:
+    """A compiled block is equivalent to ordered single updates at its boundary."""
+
+    batches = tuple(_batch(time_steps=3 + (index % 2)) for index in range(8))
+    initial_model, optimizer, initial_state = _model_and_state()
+
+    reference_model, reference_state = initial_model, initial_state
+    reference_losses = []
+    for batch in batches:
+        step = bcv2_train_step(
+            reference_model,
+            optimizer,
+            reference_state,
+            batch,
+            chunk_size=2,
+        )
+        reference_model, reference_state = step.model, step.optimizer_state
+        reference_losses.append(step.losses)
+
+    block = make_bcv2_bucketed_jitted_train_block(
+        optimizer,
+        block_size=4,
+        chunk_size=2,
+        buckets=(4, 8),
+    )
+    first = block(initial_model, initial_state, batches[:4])
+    assert first.bucket == 4
+    assert first.losses_finite
+    assert first.gradients_finite
+    assert first.updates_finite
+    assert first.parameters_finite
+    assert first.optimizer_state_finite
+
+    # Exercise the actual serialized block boundary before continuing.  A
+    # direct in-memory handoff would not catch missing accumulator bindings.
+    accumulator = _empty_recovery_accumulator()
+    for loss in first.losses:
+        _add_recovery_loss(accumulator, loss)
+    recovery_root = tmp_path / "block-recovery"
+    write_bcv2_recovery(
+        recovery_root,
+        model=first.model,
+        optimizer_state=first.optimizer_state,
+        epoch=0,
+        next_update=4,
+        total_updates=8,
+        global_step=4,
+        config_sha256="b" * 64,
+        accumulator=accumulator,
+    )
+    restored = load_bcv2_recovery(
+        recovery_root,
+        model_template=initial_model,
+        optimizer_template=initial_state,
+        expected_epoch=0,
+        expected_next_update=4,
+        expected_total_updates=8,
+        expected_global_step=4,
+        expected_config_sha256="b" * 64,
+    )
+    assert restored.metadata["accumulator"] == accumulator
+    second = block(restored.model, restored.optimizer_state, batches[4:])
+    assert second.bucket == 4
+    # A scan changes the reduction/rounding schedule even on CPU; this is an
+    # opt-in performance candidate, so keep the bound explicit rather than
+    # claiming byte-identical parameters.
+    tolerance = 2e-3
+    assert _max_tree_difference(second.model, reference_model) <= tolerance
+    assert _max_tree_difference(second.optimizer_state, reference_state) <= tolerance
+    for actual, expected in zip(
+        first.losses + second.losses, reference_losses, strict=True
+    ):
+        np.testing.assert_allclose(
+            np.asarray(actual.total),
+            np.asarray(expected.total),
+            atol=2e-5,
+            rtol=2e-5,
+        )
+
+
+def test_jitted_block_requires_fixed_update_count_and_reuses_bucket() -> None:
+    model, optimizer, state = _model_and_state()
+    block = make_bcv2_bucketed_jitted_train_block(
+        optimizer,
+        block_size=2,
+        chunk_size=2,
+        buckets=(4, 8),
+    )
+    with pytest.raises(ValueError, match="block_size_mismatch"):
+        block(model, state, (_batch(time_steps=3),))
+    first = block(model, state, (_batch(time_steps=3), _batch(time_steps=4)))
+    second = block(model, state, (_batch(time_steps=3), _batch(time_steps=4)))
+    assert first.bucket == second.bucket == 4
+    assert _max_tree_difference(first.model, second.model) == 0.0
+    assert _max_tree_difference(first.optimizer_state, second.optimizer_state) == 0.0

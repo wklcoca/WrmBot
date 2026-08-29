@@ -29,7 +29,9 @@ from .bcv0 import (
     bcv0_loss,
     bcv0_train_step,
 )
-from .policy import BCPolicy
+# Simulator-dependent policy adapters are imported lazily below so BC-v2
+# tensor/JIT users do not need the optional ``generals`` package just to import
+# this module.
 from .bcv1 import (
     BCV1_MODEL_CONFIG_VERSION,
     BELIEF_CHANNELS,
@@ -69,7 +71,6 @@ from .bcv2_g2 import (
     build_bcv2_g2_targets,
     strip_bcv2_g2_target_fields,
 )
-from .policy_v1 import BCV1Policy
 from .bcv2 import (
     BCV2G0ContractError,
     BCV2_G0_CHANNEL_SCHEMA,
@@ -140,9 +141,11 @@ from .bcv2_model import (
     scheduled_history_source_mask,
 )
 from .bcv2_jit_candidate import (
+    BCV2JittedBlockResult,
     DEFAULT_BCV2_TIME_BUCKETS,
     bucket_bcv2_sequence_batch,
     bcv2_train_step_jitted_candidate,
+    make_bcv2_bucketed_jitted_train_block,
     make_bcv2_bucketed_jitted_train_step,
     make_bcv2_jitted_train_step,
     pad_bcv2_sequence_batch,
@@ -176,6 +179,7 @@ from .bcv2_training import (
     BCV2_TRAINING_PROTOCOL,
     BCV2_TRAINING_PROTOCOL_VERSION,
     RecoveryCallback,
+    probe_bcv2_optimizer_learning_rate,
     run_bcv2_synthetic_training,
 )
 from .bcv2_recovery import (
@@ -295,8 +299,9 @@ __all__ = [
     "bcv2_model_contract", "bcv2_parameter_sha256", "bcv2_train_step",
     "initial_bcv2_previous_action", "load_bcv2_checkpoint",
     "save_bcv2_checkpoint", "scheduled_history_source_mask",
-    "DEFAULT_BCV2_TIME_BUCKETS", "bucket_bcv2_sequence_batch",
+    "BCV2JittedBlockResult", "DEFAULT_BCV2_TIME_BUCKETS", "bucket_bcv2_sequence_batch",
     "bcv2_train_step_jitted_candidate", "make_bcv2_bucketed_jitted_train_step",
+    "make_bcv2_bucketed_jitted_train_block",
     "make_bcv2_jitted_train_step", "pad_bcv2_sequence_batch",
     "select_bcv2_time_bucket",
     "BCV2_CANDIDATE_FEATURE_DIM", "BCV2_CANDIDATE_FEATURE_NAMES",
@@ -312,6 +317,7 @@ __all__ = [
     "BCV2SyntheticTrainingConfig", "BCV2SyntheticTrainingResult",
     "BCV2_TRAINING_PROTOCOL", "BCV2_TRAINING_PROTOCOL_VERSION",
     "RecoveryCallback",
+    "probe_bcv2_optimizer_learning_rate",
     "run_bcv2_synthetic_training",
     "BCV2_RECOVERY_PROTOCOL_VERSION", "BCV2_RECOVERY_SCHEMA",
     "BCV2RecoveryError", "BCV2RecoveryResult", "load_bcv2_recovery",
@@ -350,3 +356,19 @@ __all__ = [
     "train_bcv1_sequence", "training_code_fingerprint",
     "validate_loss_masks", "write_bcv1_generation",
 ]
+
+
+def __getattr__(name: str):
+    """Load simulator-dependent policy adapters only when requested."""
+
+    if name == "BCPolicy":
+        from .policy import BCPolicy
+
+        globals()[name] = BCPolicy
+        return BCPolicy
+    if name == "BCV1Policy":
+        from .policy_v1 import BCV1Policy
+
+        globals()[name] = BCV1Policy
+        return BCV1Policy
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

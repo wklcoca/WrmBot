@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wklcoca/WrmBot/schemas/bcv2-generation-preflight-v1.json",
+  "title": "BC-v2 metadata-only real-generation preflight",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol",
+    "version",
+    "status",
+    "authorization",
+    "generation",
+    "contracts",
+    "sampling",
+    "splits",
+    "exclusions",
+    "audit",
+    "provenance"
+  ],
+  "properties": {
+    "schema": {"const": "wrmbot.bcv2.generation-preflight.v1"},
+    "protocol": {"const": "bcv2-generation-preflight-v1"},
+    "version": {"const": 1},
+    "status": {"const": "draft_only"},
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "real_generation_authorized",
+        "formal_training_authorized",
+        "generation_created",
+        "does_not_authorize_generation"
+      ],
+      "properties": {
+        "real_generation_authorized": {"const": false},
+        "formal_training_authorized": {"const": false},
+        "generation_created": {"const": false},
+        "does_not_authorize_generation": {"const": true}
+      }
+    },
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "id", "sequence", "parent_generation", "status", "rollback"],
+      "properties": {
+        "namespace": {"const": "bcv2-draft"},
+        "id": {"type": "string", "pattern": "^bcv2-draft-generation-[0-9]{4}-[0-9a-f]{16}$"},
+        "sequence": {"type": "integer", "minimum": 0},
+        "parent_generation": {"type": ["null", "string"]},
+        "status": {"const": "draft_only"},
+        "rollback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target", "cross_namespace_allowed", "bcv1_fallback"],
+          "properties": {
+            "target": {"type": ["null", "string"]},
+            "cross_namespace_allowed": {"const": false},
+            "bcv1_fallback": {"const": "forbidden"}
+          }
+        }
+      }
+    },
+    "contracts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["g0", "g1_features", "g2_targets", "candidate_runtime", "materialization", "model_training", "closed_loop", "streaming", "recovery"],
+      "properties": {
+        "g0": {"$ref": "#/$defs/contract"},
+        "g1_features": {"$ref": "#/$defs/contract"},
+        "g2_targets": {"$ref": "#/$defs/contract"},
+        "candidate_runtime": {"$ref": "#/$defs/contract"},
+        "materialization": {"$ref": "#/$defs/contract"},
+        "model_training": {"$ref": "#/$defs/contract"},
+        "closed_loop": {"$ref": "#/$defs/contract"},
+        "streaming": {"$ref": "#/$defs/contract"},
+        "recovery": {"$ref": "#/$defs/contract"}
+      }
+    },
+    "sampling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "protocol_sha256", "future_labels_in_inputs"],
+      "properties": {
+        "protocol": {"type": "string", "minLength": 1},
+        "protocol_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "future_labels_in_inputs": {"const": false}
+      }
+    },
+    "splits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["train", "validation", "test", "player_holdout", "version_holdout_v19"],
+      "properties": {
+        "train": {"$ref": "#/$defs/split"},
+        "validation": {"$ref": "#/$defs/split"},
+        "test": {"$ref": "#/$defs/split"},
+        "player_holdout": {"$ref": "#/$defs/split"},
+        "version_holdout_v19": {"$ref": "#/$defs/split"}
+      }
+    },
+    "exclusions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["excluded_by_reason", "censored_by_reason", "censored_policy"],
+      "properties": {
+        "excluded_by_reason": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "censored_by_reason": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "censored_policy": {"const": "mask_future_targets; never_invent_negative"}
+      }
+    },
+    "audit": {"$ref": "#/$defs/audit"},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["public_commit", "implementation_fingerprint", "source_catalog_sha256", "source_catalog_contains_payloads", "real_assets_opened", "holdout_open_attempts", "formal_generation_created", "formal_training_started"],
+      "properties": {
+        "public_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "implementation_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "source_catalog_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "source_catalog_contains_payloads": {"const": false},
+        "real_assets_opened": {"const": 0},
+        "holdout_open_attempts": {"const": 0},
+        "formal_generation_created": {"const": false},
+        "formal_training_started": {"const": false}
+      }
+    }
+  },
+  "$defs": {
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_id", "sha256"],
+      "properties": {
+        "contract_id": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["catalog_records", "eligible_records", "replay_count", "perspective_count", "excluded_records", "censored_records", "supervision_policy"],
+      "properties": {
+        "catalog_records": {"type": "integer", "minimum": 0},
+        "eligible_records": {"type": "integer", "minimum": 0},
+        "replay_count": {"type": "integer", "minimum": 0},
+        "perspective_count": {"type": "integer", "minimum": 0},
+        "excluded_records": {"type": "integer", "minimum": 0},
+        "censored_records": {"type": "integer", "minimum": 0},
+        "supervision_policy": {"type": "string", "enum": ["include", "never_open"]}
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duplicate_perspective_count", "replay_overlap_count", "player_holdout_identity_overlap_count", "version19_train_validation_count", "censored_negative_assignments", "payload_open_attempts", "holdout_open_attempts", "real_assets_opened", "future_label_input_fields"],
+      "properties": {
+        "duplicate_perspective_count": {"const": 0},
+        "replay_overlap_count": {"const": 0},
+        "player_holdout_identity_overlap_count": {"const": 0},
+        "version19_train_validation_count": {"const": 0},
+        "censored_negative_assignments": {"const": 0},
+        "payload_open_attempts": {"const": 0},
+        "holdout_open_attempts": {"const": 0},
+        "real_assets_opened": {"const": 0},
+        "future_label_input_fields": {"const": []}
+      }
+    }
+  }
+}

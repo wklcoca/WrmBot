@@ -154,6 +154,24 @@ def test_teacher_action_mapping_never_labels_free_action_with_semantic_match() -
         for entry in result.entries
         if entry.plan.plan_id in semantic_ids
     )
+    free_id_in_result = next(
+        entry.plan.plan_id
+        for entry in result.entries
+        if entry.plan.plan_type is PlanType.FREE_ACTION
+    )
+    _, _, semantic_g1 = _runtime_and_frame()
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="positive_plan_id_action_mismatch",
+    ):
+        materialize_bcv2_frame(
+            state,
+            semantic_g1,
+            result,
+            teacher_action=semantic_action,
+            positive_plan_ids=(free_id_in_result,),
+            loss_mask=True,
+        )
 
     class _EmptyGenerator:
         def generate(self, _state):
@@ -230,6 +248,79 @@ def test_teacher_action_mapping_never_labels_free_action_with_semantic_match() -
             semantic_action,
         )
 
+    _, _, g1 = _runtime_and_frame()
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="pass_free_action_sentinel_missing_or_duplicated",
+    ):
+        materialize_bcv2_frame(state, g1, malformed)
+
+    with pytest.raises(
+        BCV2MaterializationError,
+        match="duplicate_candidate_plan_id",
+    ):
+        materialize_bcv2_frame(state, g1, duplicate_free)
+
+
+def test_teacher_action_mapping_uses_executed_first_step_only() -> None:
+    state, _result, _g1 = _runtime_and_frame()
+    first_action = next(
+        action for action in state.observable_actions if not action.is_pass
+    )
+    later_action = next(
+        action
+        for action in state.observable_actions
+        if not action.is_pass and action != first_action
+    )
+    multi_step = CandidatePlan(
+        plan_type=PlanType.EXPAND,
+        actions=(first_action, later_action),
+        generator="synthetic.multistep",
+        created_turn=state.turn,
+    )
+
+    class _EmptyGenerator:
+        def generate(self, _state):
+            return ()
+
+    class _MultiStepGenerator:
+        def generate(self, _state):
+            return (multi_step,)
+
+    generator_ids = (
+        "wrmbot.r1.defend_general",
+        "wrmbot.r1.intercept",
+        "wrmbot.r1.capture_city",
+        "wrmbot.r1.expand",
+        "wrmbot.r1.gather",
+    )
+    runtime = CandidateRuntimeV2(
+        generators=tuple(
+            CandidateGeneratorSpec(
+                name,
+                1,
+                _MultiStepGenerator()
+                if name == "wrmbot.r1.expand"
+                else _EmptyGenerator(),
+            )
+            for name in generator_ids
+        )
+    )
+    result = runtime.evaluate(state)
+    positives_for_first = positive_bcv2_plan_ids_for_action(
+        state, result, first_action
+    )
+    assert positives_for_first == (multi_step.plan_id,)
+    positives_for_later = positive_bcv2_plan_ids_for_action(
+        state, result, later_action
+    )
+    free_id = next(
+        entry.plan.plan_id
+        for entry in result.entries
+        if entry.plan.plan_type is PlanType.FREE_ACTION
+    )
+    assert positives_for_later == (free_id,)
+
 
 def test_supervised_materialization_derives_positive_ids_when_omitted() -> None:
     state, result, g1 = _runtime_and_frame()
@@ -258,6 +349,21 @@ def test_supervised_materialization_derives_positive_ids_when_omitted() -> None:
     )
 
 
+def test_supervised_materialization_rejects_empty_positive_ids() -> None:
+    state, result, g1 = _runtime_and_frame()
+    with pytest.raises(
+        BCV2MaterializationError, match="supervised_positive_plan_required"
+    ):
+        materialize_bcv2_frame(
+            state,
+            g1,
+            result,
+            teacher_action=PrimitiveAction.pass_turn(),
+            positive_plan_ids=(),
+            loss_mask=True,
+        )
+
+
 def test_collate_pads_only_the_tail_and_preserves_model_hidden_state() -> None:
     state0, result0, g10 = _runtime_and_frame(0)
     state1, result1, g11 = _runtime_and_frame(1)
@@ -267,7 +373,6 @@ def test_collate_pads_only_the_tail_and_preserves_model_hidden_state() -> None:
         g10,
         result0,
         teacher_action=action0,
-        positive_plan_ids=(result0.candidates[0].plan_id,),
         loss_mask=True,
     )
     frame1 = materialize_bcv2_frame(
@@ -276,7 +381,6 @@ def test_collate_pads_only_the_tail_and_preserves_model_hidden_state() -> None:
         result1,
         teacher_action=PrimitiveAction.pass_turn(),
         teacher_previous_action=action0,
-        positive_plan_ids=(result1.candidates[0].plan_id,),
         loss_mask=True,
     )
     batch = collate_bcv2_materialized_sequences(((frame0, frame1), (frame0,)))

@@ -30,7 +30,8 @@ contract rather than an implicit checkpoint reuse.
 The batch validator requires finite float32 values, binary masks, bounded G1
 and position inputs, a legal action and candidate on every active frame, and
 an action/candidate target on every supervised frame. `loss_mask` cannot
-exceed `step_mask`; turn zero cannot use model-generated history.
+exceed `step_mask`; padding is trailing-only; episode boundaries must use
+teacher history; and turn zero cannot use model-generated history.
 
 ## Model heads
 
@@ -49,8 +50,10 @@ an invented negative label.
 ## History and training
 
 The recurrent state starts at zero (or an explicitly supplied continuation)
-and is reset at `episode_start`. At turn zero the teacher PASS sentinel is
-required. Later frames choose teacher or model previous-action history using
+and is reset at `episode_start`. Every episode boundary uses teacher history;
+model-generated history is forbidden on the reset frame. At turn zero the
+teacher PASS sentinel is required. Later frames choose teacher or model
+previous-action history using
 the deterministic `BCV2ScheduledSamplingSchedule`; model feedback is an
 argmax action vector with `stop_gradient`. Fixed chunk boundaries detach both
 hidden state and model feedback.
@@ -60,7 +63,7 @@ stability, but their outputs are zeroed and the recurrent state/history are
 preserved; padding therefore cannot alter a later active frame.
 
 `bcv2_train_step` performs one checked optimizer update and rejects non-finite
-losses, gradients, updates, or parameters. `run_bcv2_synthetic_training`
+losses, gradients, updates, optimizer state, or parameters. `run_bcv2_synthetic_training`
 repeats those updates in deterministic batch order, reports raw numerators and
 denominators, and evaluates validation with teacher history and no updates.
 
@@ -77,9 +80,10 @@ real-data checkpoint or generation.
 
 `write_bcv2_recovery`/`load_bcv2_recovery` provide an update-boundary,
 synthetic-only snapshot. The model and optimizer files plus canonical metadata
-are written in a staging directory and atomically published; loading checks
-the expected counters, configuration SHA, file SHA values, and the explicit
-zero-asset/zero-holdout boundary.
+are written in a staging directory and atomically published. The snapshot
+requires the complete train accumulator and binds its `optimizer_updates` to
+`next_update`; loading checks the expected counters, configuration SHA, file
+SHA values, and the explicit zero-asset/zero-holdout boundary.
 
 `materialize_bcv2_frame` and
 `collate_bcv2_materialized_sequences` are the checked synthetic bridge from a
@@ -102,14 +106,16 @@ be supplied explicitly.
 
 For supervised frames, `materialize_bcv2_frame` and
 `materialize_bcv2_sequence` can derive `positive_mask` from the teacher action
-with `positive_bcv2_plan_ids_for_action`. A semantic candidate containing the
-observed non-PASS action is positive and `FREE_ACTION` is excluded; a
+with `positive_bcv2_plan_ids_for_action`. A semantic candidate whose first
+executable action is the observed non-PASS action is positive and
+`FREE_ACTION` is excluded; a
 non-PASS action with no semantic representation maps to the single
 `FREE_ACTION` sentinel, while canonical PASS maps only to the PASS sentinel.
-The helper rejects an action outside the observable-action set and rejects
-missing or duplicated sentinels. This keeps candidate-label construction
-deterministic and prevents an accidental dual semantic/`FREE_ACTION` positive
-label.
+Explicit positive IDs, when used for an audited multi-positive subset, must be
+contained in that checked action-compatible set. The helper rejects an action
+outside the observable-action set and rejects missing or duplicated sentinels.
+This keeps candidate-label construction deterministic and prevents an
+accidental dual semantic/`FREE_ACTION` positive label.
 
 `begin_bcv2_stream`/`bcv2_stream_step` hold the corresponding inference-side
 state for one already-materialized frame at a time. They always use model

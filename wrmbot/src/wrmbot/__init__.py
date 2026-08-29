@@ -46,6 +46,22 @@ from .rules import (
     candidate_runtime_contract,
     require_candidate_runtime_contract,
 )
+from .bcv2_generation_preflight import (
+    BCV2ContractBinding,
+    BCV2GenerationPreflightError,
+    BCV2SourceRecord,
+    BCV2_GENERATION_CONTRACT_NAMES,
+    BCV2_GENERATION_PREFLIGHT_PROTOCOL,
+    BCV2_GENERATION_PREFLIGHT_SCHEMA,
+    BCV2_GENERATION_PREFLIGHT_VERSION,
+    BCV2_GENERATION_SPLITS,
+    build_bcv2_generation_draft,
+    current_bcv2_contract_bindings,
+    draft_sha256,
+    synthetic_source_records,
+    verify_bcv2_generation_draft,
+    write_bcv2_generation_draft,
+)
 
 __all__ = [
     "BOT_NAME",
@@ -90,5 +106,19 @@ __all__ = [
     "visible_threats",
     "candidate_runtime_contract",
     "require_candidate_runtime_contract",
+    "BCV2ContractBinding",
+    "BCV2GenerationPreflightError",
+    "BCV2SourceRecord",
+    "BCV2_GENERATION_CONTRACT_NAMES",
+    "BCV2_GENERATION_PREFLIGHT_PROTOCOL",
+    "BCV2_GENERATION_PREFLIGHT_SCHEMA",
+    "BCV2_GENERATION_PREFLIGHT_VERSION",
+    "BCV2_GENERATION_SPLITS",
+    "build_bcv2_generation_draft",
+    "current_bcv2_contract_bindings",
+    "draft_sha256",
+    "synthetic_source_records",
+    "verify_bcv2_generation_draft",
+    "write_bcv2_generation_draft",
     "__version__",
 ]

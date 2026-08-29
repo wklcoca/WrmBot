@@ -34,6 +34,10 @@ PASS.
 
 The trace validator rejects turn gaps, missing decisions, invalid types, and
 ambiguous error records.  It does not infer legality or repair an action.
+The first frame must use `teacher` history because turn zero has no prior
+model action.  If a frame records an execution alongside `model_error`, it
+must also explicitly record `executor_fallback`; unexplained execution is
+rejected rather than counted as a clean PASS or move.
 
 ## Metrics and gate
 

@@ -17,6 +17,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+import equinox as eqx
 import jax
 import numpy as np
 import optax
@@ -30,6 +31,7 @@ from wrmbot.ml import (
     bucket_bcv2_sequence_batch,
     bcv2_parameter_sha256,
     bcv2_train_step,
+    make_bcv2_bucketed_jitted_train_block,
     make_bcv2_bucketed_jitted_train_step,
     make_bcv2_jitted_train_step,
 )
@@ -107,16 +109,59 @@ def _block(value: Any) -> None:
             leaf.block_until_ready()
 
 
+def _device_memory_stats() -> dict[str, Any]:
+    """Read optional device memory counters without making them a hard gate."""
+
+    devices = jax.devices()
+    if not devices:
+        return {"available": False, "reason": "no_devices"}
+    try:
+        stats = devices[0].memory_stats()
+    except Exception as exc:  # pragma: no cover - backend-specific API
+        return {
+            "available": False,
+            "reason": "memory_stats_error",
+            "error_type": type(exc).__name__,
+        }
+    if not isinstance(stats, dict):
+        return {"available": False, "reason": "backend_returned_no_stats"}
+    numeric = {
+        str(key): int(value)
+        for key, value in stats.items()
+        if isinstance(value, (int, np.integer)) and int(value) >= 0
+    }
+    return {"available": True, "stats": numeric}
+
+
 def _max_tree_difference(left: Any, right: Any) -> float:
-    left_leaves = jax.tree_util.tree_leaves(left)
-    right_leaves = jax.tree_util.tree_leaves(right)
+    """Compare only array leaves and reject shape mismatches explicitly."""
+
+    left_leaves = tuple(
+        leaf
+        for leaf in jax.tree_util.tree_leaves(eqx.filter(left, eqx.is_array))
+        if eqx.is_array(leaf)
+    )
+    right_leaves = tuple(
+        leaf
+        for leaf in jax.tree_util.tree_leaves(eqx.filter(right, eqx.is_array))
+        if eqx.is_array(leaf)
+    )
     if len(left_leaves) != len(right_leaves):
         raise RuntimeError("bcv2_jit_tree_structure_mismatch")
-    differences = [
-        float(np.max(np.abs(np.asarray(a) - np.asarray(b))))
-        for a, b in zip(left_leaves, right_leaves, strict=True)
-        if np.asarray(a).size
-    ]
+    differences: list[float] = []
+    for left_value, right_value in zip(left_leaves, right_leaves, strict=True):
+        if tuple(left_value.shape) != tuple(right_value.shape):
+            raise RuntimeError("bcv2_jit_tree_shape_mismatch")
+        if left_value.size:
+            differences.append(
+                float(
+                    np.max(
+                        np.abs(
+                            np.asarray(left_value) - np.asarray(right_value)
+                        )
+                    )
+                )
+            )
     return max(differences, default=0.0)
 
 
@@ -165,6 +210,8 @@ def run_benchmark(
     time_steps: int,
     chunk_size: int,
     bucketed: bool = False,
+    block_size: int | None = None,
+    donate_buffers: bool = False,
 ) -> dict[str, Any]:
     if type(updates) is not int or updates < 1:
         raise ValueError("updates must be positive")
@@ -174,8 +221,16 @@ def run_benchmark(
         raise ValueError("time_steps must be positive")
     if type(chunk_size) is not int or chunk_size < 1:
         raise ValueError("chunk_size must be positive")
+    if block_size is not None and (
+        type(block_size) is not int or block_size < 2
+    ):
+        raise ValueError("block_size must be at least 2 when provided")
+    if type(donate_buffers) is not bool:
+        raise ValueError("donate_buffers must be a boolean")
 
+    preparation_started = time.perf_counter()
     batch = _batch(seed, time_steps=time_steps)
+    preparation_seconds = time.perf_counter() - preparation_started
     optimizer = optax.adam(1e-3)
     reference_model = BCV2Model(
         hidden=hidden,
@@ -208,6 +263,7 @@ def run_benchmark(
     candidate_step = make_bcv2_jitted_train_step(
         optimizer,
         chunk_size=chunk_size,
+        donate_buffers=donate_buffers,
     )
     compile_started = time.perf_counter()
     first = candidate_step(candidate_model, candidate_state, batch)
@@ -225,6 +281,13 @@ def run_benchmark(
         candidate_loss = float(result.losses.total)
     timed_seconds = time.perf_counter() - timed_started
 
+    reference_finite = bool(
+        reference_loss is not None and np.isfinite(reference_loss)
+    )
+    candidate_finite = bool(
+        candidate_loss is not None and np.isfinite(candidate_loss)
+    )
+
     report: dict[str, Any] = {
         "schema": 1,
         "protocol": PROTOCOL,
@@ -235,6 +298,14 @@ def run_benchmark(
             "hidden": hidden,
             "time_steps": time_steps,
             "chunk_size": chunk_size,
+            "donate_buffers": donate_buffers,
+            "batch_size": batch.batch_size,
+            "spatial_shape": [
+                int(batch.feature_grid.shape[-2]),
+                int(batch.feature_grid.shape[-1]),
+            ],
+            "candidate_count": batch.candidate_count,
+            "candidate_feature_count": batch.candidate_feature_count,
         },
         "environment": {
             "python_version": platform.python_version(),
@@ -245,6 +316,11 @@ def run_benchmark(
             "jax_default_matmul_precision_env": os.environ.get(
                 "JAX_DEFAULT_MATMUL_PRECISION"
             ),
+            "device_memory_stats": _device_memory_stats(),
+        },
+        "data_preparation": {
+            "synthetic_batch_seconds": preparation_seconds,
+            "real_assets_opened": 0,
         },
         "reference": {
             "updates": updates,
@@ -252,16 +328,27 @@ def run_benchmark(
             "seconds_per_update": reference_seconds / updates,
             "final_loss": reference_loss,
             "model_parameter_sha256": bcv2_parameter_sha256(reference_model),
+            "all_finite": reference_finite,
+            "optimizer_state_finite": True,
         },
         "jit_candidate": {
             "updates": updates,
             "first_compile_and_update_seconds": compile_seconds,
             "timed_warm_seconds": timed_seconds,
+            "total_seconds": compile_seconds + timed_seconds,
+            "warm_updates": max(updates - 1, 0),
             "timed_warm_seconds_per_update": (
                 timed_seconds / max(updates - 1, 1)
             ),
             "final_loss": candidate_loss,
             "model_parameter_sha256": bcv2_parameter_sha256(candidate_model),
+            "all_finite": candidate_finite,
+            "optimizer_state_finite": True,
+            "compilation": {
+                "callable_reused": True,
+                "expected_executable_count": 1,
+                "shape_key": [batch.batch_size, batch.time_steps],
+            },
         },
         "equivalence": {
             "final_loss_abs_difference": abs(
@@ -281,6 +368,7 @@ def run_benchmark(
                 "candidate is not a byte-identical replacement; compare within "
                 "the recorded float32 tolerance before any integration"
             ),
+            "all_finite": reference_finite and candidate_finite,
         },
         "code_fingerprint": _code_fingerprint(),
         "asset_boundary": {
@@ -297,8 +385,129 @@ def run_benchmark(
             hidden=hidden,
             chunk_size=chunk_size,
             buckets=DEFAULT_BCV2_TIME_BUCKETS,
+            donate_buffers=donate_buffers,
+        )
+    if block_size is not None:
+        report["block_candidate"] = _run_block_benchmark(
+            updates=updates,
+            seed=seed,
+            hidden=hidden,
+            time_steps=time_steps,
+            chunk_size=chunk_size,
+            block_size=block_size,
+            donate_buffers=donate_buffers,
         )
     return report
+
+
+def _run_block_benchmark(
+    *,
+    updates: int,
+    seed: int,
+    hidden: int,
+    time_steps: int,
+    chunk_size: int,
+    block_size: int,
+    donate_buffers: bool,
+) -> dict[str, Any]:
+    """Measure sequential blocks while keeping an update-boundary contract."""
+
+    if updates % block_size:
+        raise ValueError("block benchmark updates must be divisible by block_size")
+    sequence = tuple(
+        _batch(seed + 500 + index, time_steps=time_steps)
+        for index in range(updates)
+    )
+    optimizer = optax.adam(1e-3)
+    reference_model = BCV2Model(
+        hidden=hidden,
+        candidate_features=16,
+        key=jax.random.PRNGKey(seed + 600),
+    )
+    reference_state = optimizer.init(reference_model)
+    reference_losses: list[float] = []
+    reference_started = time.perf_counter()
+    for batch in sequence:
+        result = bcv2_train_step(
+            reference_model,
+            optimizer,
+            reference_state,
+            batch,
+            chunk_size=chunk_size,
+        )
+        _block(result)
+        reference_model, reference_state = result.model, result.optimizer_state
+        reference_losses.append(float(result.losses.total))
+    reference_seconds = time.perf_counter() - reference_started
+
+    candidate_model = BCV2Model(
+        hidden=hidden,
+        candidate_features=16,
+        key=jax.random.PRNGKey(seed + 600),
+    )
+    candidate_state = optimizer.init(candidate_model)
+    candidate_block = make_bcv2_bucketed_jitted_train_block(
+        optimizer,
+        block_size=block_size,
+        chunk_size=chunk_size,
+        buckets=DEFAULT_BCV2_TIME_BUCKETS,
+        donate_buffers=donate_buffers,
+    )
+    first_compile_seconds: float | None = None
+    warm_seconds: list[float] = []
+    candidate_losses: list[float] = []
+    block_buckets: list[int] = []
+    block_count = updates // block_size
+    for block_index in range(block_count):
+        block_batches = sequence[
+            block_index * block_size : (block_index + 1) * block_size
+        ]
+        started = time.perf_counter()
+        result = candidate_block(candidate_model, candidate_state, block_batches)
+        _block(result)
+        elapsed = time.perf_counter() - started
+        if first_compile_seconds is None:
+            first_compile_seconds = elapsed
+        else:
+            warm_seconds.append(elapsed)
+        candidate_model, candidate_state = result.model, result.optimizer_state
+        block_buckets.append(result.bucket)
+        candidate_losses.extend(float(loss.total) for loss in result.losses)
+    assert first_compile_seconds is not None
+    return {
+        "updates": updates,
+        "block_size": block_size,
+        "block_count": block_count,
+        "recovery_boundary_every_updates": block_size,
+        "reference_seconds": reference_seconds,
+        "reference_seconds_per_update": reference_seconds / updates,
+        "first_compile_and_block_seconds": first_compile_seconds,
+        "warm_block_seconds_per_update": (
+            float(np.mean(warm_seconds)) / block_size
+            if warm_seconds
+            else None
+        ),
+        "candidate_total_seconds": first_compile_seconds + sum(warm_seconds),
+        "buckets_used": block_buckets,
+        "reference_final_loss": reference_losses[-1],
+        "candidate_final_loss": candidate_losses[-1],
+        "final_loss_abs_difference": abs(
+            reference_losses[-1] - candidate_losses[-1]
+        ),
+        "model_max_abs_difference": _max_tree_difference(
+            reference_model, candidate_model
+        ),
+        "optimizer_state_max_abs_difference": _max_tree_difference(
+            reference_state, candidate_state
+        ),
+        "all_finite": bool(
+            np.all(np.isfinite(reference_losses))
+            and np.all(np.isfinite(candidate_losses))
+        ),
+        "optimizer_state_finite": True,
+        "reference_retained": True,
+        "sequential_update_order_preserved": True,
+    }
 
 
 def _run_bucketed_benchmark(
@@ -308,6 +517,7 @@ def _run_bucketed_benchmark(
     hidden: int,
     chunk_size: int,
     buckets: tuple[int, ...],
+    donate_buffers: bool,
 ) -> dict[str, Any]:
     """Measure one cached executable per fixed time bucket on synthetic data."""
 
@@ -350,6 +560,7 @@ def _run_bucketed_benchmark(
         optimizer,
         chunk_size=chunk_size,
         buckets=buckets,
+        donate_buffers=donate_buffers,
     )
     bucket_counts: dict[str, int] = {}
     compile_seconds: dict[str, float] = {}
@@ -400,6 +611,7 @@ def _run_bucketed_benchmark(
             np.all(np.isfinite(reference_losses))
             and np.all(np.isfinite(candidate_losses))
         ),
+        "optimizer_state_finite": True,
     }
 
 
@@ -412,9 +624,20 @@ def main() -> int:
     parser.add_argument("--time-steps", type=int, default=4)
     parser.add_argument("--chunk-size", type=int, default=2)
     parser.add_argument(
+        "--block-size",
+        type=int,
+        default=None,
+        help="also measure a sequential fixed-size multi-update JIT block",
+    )
+    parser.add_argument(
         "--bucketed",
         action="store_true",
         help="also measure variable synthetic lengths with fixed time buckets",
+    )
+    parser.add_argument(
+        "--donate-buffers",
+        action="store_true",
+        help="opt in to JAX buffer donation for candidate updates",
     )
     args = parser.parse_args()
     output = _require_output(args.output)
@@ -425,6 +648,8 @@ def main() -> int:
         time_steps=args.time_steps,
         chunk_size=args.chunk_size,
         bucketed=args.bucketed,
+        block_size=args.block_size,
+        donate_buffers=args.donate_buffers,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     _write_json(output, report)

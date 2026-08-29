@@ -62,6 +62,10 @@ def bcv2_closed_loop_contract() -> dict[str, Any]:
             "executor_fallback": "separate_counter_never_reclassified_as_pass",
             "legal_pass_streak": "consecutive_valid_pass_requests_when_nonpass_is_legal",
         },
+        "frame_invariants": {
+            "turn_zero_history_source": "teacher_required",
+            "error_with_execution": "executor_fallback_required",
+        },
         "gate": {
             "default_max_legal_pass_streak": 8,
             "errors_and_fallbacks": "fail_closed",
@@ -123,11 +127,15 @@ class BCV2ClosedLoopFrame:
         _optional_bool(self.teacher_pass, "teacher_pass")
         _optional_bool(self.requested_pass, "requested_pass")
         _optional_bool(self.executed_pass, "executed_pass")
+        if type(self.executor_fallback) is not bool:
+            raise ClosedLoopError("invalid_executor_fallback")
         if self.model_error is not None:
             if not isinstance(self.model_error, str) or not self.model_error:
                 raise ClosedLoopError("invalid_model_error")
             if self.requested_pass is not None:
                 raise ClosedLoopError("error_has_requested_decision")
+            if self.executed_pass is not None and not self.executor_fallback:
+                raise ClosedLoopError("error_execution_without_fallback")
             # An error may leave execution absent, but if a fallback happened
             # the actual fallback result must still be recorded.
             if self.executor_fallback and self.executed_pass is None:
@@ -137,8 +145,6 @@ class BCV2ClosedLoopFrame:
                 raise ClosedLoopError("missing_requested_decision")
             if self.executed_pass is None:
                 raise ClosedLoopError("missing_executed_decision")
-        if type(self.executor_fallback) is not bool:
-            raise ClosedLoopError("invalid_executor_fallback")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +179,8 @@ class BCV2ClosedLoopTrace:
                 raise ClosedLoopError("invalid_closed_loop_frame")
             if frame.turn != index:
                 raise ClosedLoopError("closed_loop_turn_discontinuity")
+        if self.frames[0].history_source is not FeedbackSource.TEACHER:
+            raise ClosedLoopError("turn_zero_model_history_forbidden")
 
     @classmethod
     def from_frames(
@@ -540,8 +548,11 @@ class BCV2ClosedLoopComparison:
 
 
 def _first_move_delta(left: int | None, right: int | None) -> int | None:
+    # A side that never executed a non-pass move has no first-move turn, so
+    # the delta is undefined rather than zero.  The per-side metrics in the
+    # returned reports expose which side moved.
     if left is None or right is None:
-        return None if left == right else None
+        return None
     return right - left
 
 
@@ -709,7 +720,13 @@ def synthetic_closed_loop_fixtures() -> tuple[
         BCV2ClosedLoopFrame(
             turn=turn,
             legal_nonpass_actions=legal,
-            history_source=FeedbackSource.MODEL,
+            # Turn zero has no prior model action; later frames exercise the
+            # self-feedback path explicitly.
+            history_source=(
+                FeedbackSource.TEACHER
+                if turn == 0
+                else FeedbackSource.MODEL
+            ),
             teacher_pass=teacher_pass,
             requested_pass=requested_pass,
             executed_pass=requested_pass,

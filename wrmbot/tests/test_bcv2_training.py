@@ -20,6 +20,7 @@ from wrmbot.ml import (
     BCV2Model,
     bcv2_forward,
     bcv2_parameter_sha256,
+    probe_bcv2_optimizer_learning_rate,
     run_bcv2_synthetic_training,
     load_bcv2_recovery,
     write_bcv2_recovery,
@@ -133,6 +134,39 @@ def test_synthetic_driver_is_deterministic_for_same_model_and_schedule() -> None
     right = _run()
     assert bcv2_parameter_sha256(left.model) == bcv2_parameter_sha256(right.model)
     assert left.as_dict() == right.as_dict()
+
+
+def test_history_source_counters_ignore_padded_frames() -> None:
+    train = replace(
+        _batch(),
+        step_mask=jnp.asarray([[1.0, 1.0, 0.0]]),
+        loss_mask=jnp.asarray([[1.0, 1.0, 0.0]]),
+    )
+    validation = train
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(12))
+    config = BCV2SyntheticTrainingConfig(
+        epochs=1,
+        chunk_size=2,
+        schedule=BCV2ScheduledSamplingSchedule(
+            warmup_steps=0,
+            ramp_steps=0,
+            max_model_probability=1.0,
+            seed=5,
+        ),
+    )
+    result = run_bcv2_synthetic_training(
+        model,
+        optax.adam(1e-3),
+        optax.adam(1e-3).init(model),
+        (train,),
+        (validation,),
+        config=config,
+    )
+    epoch = result.history[0]
+    assert epoch.train.history_teacher_frames == 1
+    assert epoch.train.history_model_frames == 1
+    assert epoch.validation.history_teacher_frames == 2
+    assert epoch.validation.history_model_frames == 0
 
 
 def test_mid_epoch_recovery_resumes_from_update_boundary(tmp_path) -> None:
@@ -294,6 +328,21 @@ def test_recovery_snapshot_roundtrip_and_bindings(tmp_path) -> None:
     optimizer = optax.adam(1e-3)
     state = optimizer.init(model)
     destination = tmp_path / "recovery"
+    accumulator = {
+        "candidate_numerator": 1.5,
+        "candidate_denominator": 2.0,
+        "action_numerator": 1.0,
+        "action_denominator": 2.0,
+        "value_numerator": 0.5,
+        "value_denominator": 2.0,
+        "event_numerator": 0.0,
+        "event_denominator": 0.0,
+        "home_risk_numerator": 0.0,
+        "home_risk_denominator": 0.0,
+        "optimizer_updates": 2,
+        "history_teacher_frames": 1,
+        "history_model_frames": 1,
+    }
     metadata = write_bcv2_recovery(
         destination,
         model=model,
@@ -303,7 +352,7 @@ def test_recovery_snapshot_roundtrip_and_bindings(tmp_path) -> None:
         total_updates=4,
         global_step=2,
         config_sha256="a" * 64,
-        accumulator={"candidate_numerator": 1.5, "updates": 2},
+        accumulator=accumulator,
     )
     loaded = load_bcv2_recovery(
         destination,
@@ -322,6 +371,63 @@ def test_recovery_snapshot_roundtrip_and_bindings(tmp_path) -> None:
     assert loaded.metadata["asset_boundary"]["holdout_open_attempts"] == 0
 
 
+def test_recovery_rejects_nonfinite_optimizer_state(tmp_path) -> None:
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(34))
+    optimizer = optax.adam(1e-3)
+    state = optimizer.init(model)
+
+    def poison(value):
+        array = np.asarray(value)
+        if np.issubdtype(array.dtype, np.floating):
+            return jnp.full_like(value, jnp.nan)
+        return value
+
+    poisoned_state = jax.tree_util.tree_map(poison, state)
+    with pytest.raises(BCV2RecoveryError, match="non_finite_bcv2_recovery_state"):
+        write_bcv2_recovery(
+            tmp_path / "nonfinite",
+            model=model,
+            optimizer_state=poisoned_state,
+            epoch=0,
+            next_update=0,
+            total_updates=1,
+            global_step=0,
+            config_sha256="d" * 64,
+            accumulator={
+                "candidate_numerator": 0.0,
+                "candidate_denominator": 0.0,
+                "action_numerator": 0.0,
+                "action_denominator": 0.0,
+                "value_numerator": 0.0,
+                "value_denominator": 0.0,
+                "event_numerator": 0.0,
+                "event_denominator": 0.0,
+                "home_risk_numerator": 0.0,
+                "home_risk_denominator": 0.0,
+                "optimizer_updates": 0,
+                "history_teacher_frames": 0,
+                "history_model_frames": 0,
+            },
+        )
+
+
+def test_recovery_rejects_incomplete_accumulator(tmp_path) -> None:
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(33))
+    optimizer = optax.adam(1e-3)
+    with pytest.raises(BCV2RecoveryError, match="invalid_bcv2_recovery_accumulator"):
+        write_bcv2_recovery(
+            tmp_path / "incomplete",
+            model=model,
+            optimizer_state=optimizer.init(model),
+            epoch=0,
+            next_update=1,
+            total_updates=2,
+            global_step=1,
+            config_sha256="c" * 64,
+            accumulator={},
+        )
+
+
 def test_recovery_snapshot_fails_closed_on_tamper_or_extra_file(tmp_path) -> None:
     model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(32))
     optimizer = optax.adam(1e-3)
@@ -336,6 +442,21 @@ def test_recovery_snapshot_fails_closed_on_tamper_or_extra_file(tmp_path) -> Non
         total_updates=1,
         global_step=0,
         config_sha256="b" * 64,
+        accumulator={
+            "candidate_numerator": 0.0,
+            "candidate_denominator": 0.0,
+            "action_numerator": 0.0,
+            "action_denominator": 0.0,
+            "value_numerator": 0.0,
+            "value_denominator": 0.0,
+            "event_numerator": 0.0,
+            "event_denominator": 0.0,
+            "home_risk_numerator": 0.0,
+            "home_risk_denominator": 0.0,
+            "optimizer_updates": 0,
+            "history_teacher_frames": 0,
+            "history_model_frames": 0,
+        },
     )
     (destination / "extra.txt").write_text("no", encoding="utf-8")
     with pytest.raises(BCV2RecoveryError, match="directory_contents_mismatch"):
@@ -361,3 +482,68 @@ def test_recovery_schema_is_valid_json_and_versioned() -> None:
     )
     assert schema["properties"]["schema"]["const"] == "bcv2-synthetic-recovery-v1"
     assert schema["properties"]["version"]["const"] == 1
+
+
+def test_learning_rate_probe_measures_constant_rate_optimizers() -> None:
+    # Invariant: for constant-lr optax families the measured first-step
+    # magnitude equals the declared learning rate, so an opt-in probe can
+    # bind the external optimizer to the config value.
+    cases = [
+        (optax.adam(rate), rate) for rate in (1e-3, 2.5e-4)
+    ] + [
+        (optax.adamw(rate), rate) for rate in (1e-3,)
+    ] + [
+        (optax.sgd(rate), rate) for rate in (1e-2,)
+    ] + [
+        (optax.sgd(1e-3, momentum=0.9), 1e-3),
+    ]
+    for optimizer, rate in cases:
+        measured = probe_bcv2_optimizer_learning_rate(optimizer, rate)
+        assert abs(measured - rate) <= 0.05 * rate
+
+
+def test_learning_rate_probe_fails_closed_on_mismatch_or_passthrough() -> None:
+    with pytest.raises(BCV2TrainingError, match="learning_rate_mismatch"):
+        probe_bcv2_optimizer_learning_rate(optax.adam(0.5), 1e-3)
+    with pytest.raises(BCV2TrainingError, match="learning_rate_mismatch"):
+        probe_bcv2_optimizer_learning_rate(optax.identity(), 1e-3)
+    with pytest.raises(BCV2TrainingError, match="invalid_bcv2_probe_learning_rate"):
+        probe_bcv2_optimizer_learning_rate(optax.adam(1e-3), 0.0)
+
+
+def test_driver_verify_learning_rate_binds_external_optimizer() -> None:
+    # Invariant: config.learning_rate is only provenance unless the caller
+    # opts into the probe; with the probe enabled a mismatched optimizer is
+    # rejected before any update runs.
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(11))
+    config = BCV2SyntheticTrainingConfig(
+        epochs=1,
+        chunk_size=2,
+        schedule=BCV2ScheduledSamplingSchedule(
+            warmup_steps=0,
+            ramp_steps=0,
+            max_model_probability=0.0,
+            seed=3,
+        ),
+    )
+    mismatched = optax.adam(0.5)
+    with pytest.raises(BCV2TrainingError, match="learning_rate_mismatch"):
+        run_bcv2_synthetic_training(
+            model,
+            mismatched,
+            mismatched.init(model),
+            (_batch(),),
+            (_batch(),),
+            config=config,
+            verify_learning_rate=True,
+        )
+    # Default stays backward compatible: no probe, no rejection.
+    result = run_bcv2_synthetic_training(
+        model,
+        mismatched,
+        mismatched.init(model),
+        (_batch(),),
+        (_batch(),),
+        config=config,
+    )
+    assert result.global_step == 1

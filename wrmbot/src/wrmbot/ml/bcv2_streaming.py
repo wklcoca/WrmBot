@@ -264,6 +264,8 @@ def _validate_step_frame(
         raise BCV2StreamingError("bcv2_stream_player_mismatch")
     if tuple(frame.feature_grid.shape[1:]) != state.spatial_shape:
         raise BCV2StreamingError("bcv2_stream_spatial_shape_mismatch")
+    if tuple(state.hidden.shape) != (model.hidden,):
+        raise BCV2StreamingError("bcv2_stream_hidden_model_mismatch")
     if frame.candidate_features.shape[1] != model.candidate_features:
         raise BCV2StreamingError("bcv2_stream_candidate_feature_mismatch")
     expected_episode_start = float(state.next_turn == 0)

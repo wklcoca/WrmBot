@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -178,3 +179,14 @@ def test_streaming_rejects_turn_and_episode_mismatch() -> None:
     bad_history = replace(frames[1], history_source=0.0)
     with pytest.raises(BCV2StreamingError, match="requires_model_history"):
         evaluate_bcv2_streaming_equivalence(model, (frames[0], bad_history))
+
+
+def test_streaming_rejects_hidden_state_for_wrong_model_dimension() -> None:
+    _, frames = _frames()
+    model = BCV2Model(hidden=8, candidate_features=16, key=jax.random.PRNGKey(94))
+    state = begin_bcv2_stream(model, player_id=0, spatial_shape=(4, 4))
+    bad_state = replace(
+        state, hidden=jnp.zeros((model.hidden + 1,), dtype=jnp.float32)
+    )
+    with pytest.raises(BCV2StreamingError, match="hidden_model_mismatch"):
+        bcv2_stream_step(model, frames[0], bad_state)

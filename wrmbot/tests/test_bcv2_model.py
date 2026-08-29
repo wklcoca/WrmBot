@@ -350,6 +350,39 @@ def test_batch_contract_rejects_invalid_masks_and_values(
         replace(batch, **{field: replacement})
 
 
+def test_batch_contract_requires_teacher_history_at_episode_boundaries() -> None:
+    batch = _synthetic_batch(batch_size=1, time_steps=3)
+    episode_start = batch.episode_start.at[:, 1].set(1.0)
+    history_source = batch.history_source.at[:, 1].set(1.0)
+    with pytest.raises(
+        BCV2ModelError, match="episode_start_model_history_forbidden"
+    ):
+        replace(
+            batch,
+            episode_start=episode_start,
+            history_source=history_source,
+        )
+
+    padded_start = batch.episode_start.at[:, -1].set(1.0)
+    padded_step = batch.step_mask.at[:, -1].set(0.0)
+    padded_loss = batch.loss_mask.at[:, -1].set(0.0)
+    with pytest.raises(BCV2ModelError, match="episode_start_on_padding"):
+        replace(
+            batch,
+            episode_start=padded_start,
+            step_mask=padded_step,
+            loss_mask=padded_loss,
+        )
+
+
+def test_batch_contract_rejects_active_frame_after_padding() -> None:
+    batch = _synthetic_batch(batch_size=1, time_steps=3)
+    step_mask = batch.step_mask.at[:, 1].set(0.0)
+    loss_mask = batch.loss_mask.at[:, 1].set(0.0)
+    with pytest.raises(BCV2ModelError, match="active_frame_after_padding"):
+        replace(batch, step_mask=step_mask, loss_mask=loss_mask)
+
+
 def test_model_config_rejects_contract_dimension_changes() -> None:
     with pytest.raises(BCV2ModelError, match="model_g1_channel_contract_mismatch"):
         BCV2ModelConfig(feature_channels=BCV2_G1_FEATURE_CHANNELS + 1)

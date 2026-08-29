@@ -159,6 +159,25 @@ def test_v2_coverage_runtime_does_not_apply_strategic_plan_type_filter() -> None
     assert {entry.plan.plan_type for entry in result.entries} >= set(plan_types)
 
 
+def test_v2_action_coverage_is_defined_by_executed_first_step() -> None:
+    state = _state()
+    actions = tuple(
+        action for action in state.observable_actions if not action.is_pass
+    )
+    first_action, later_action = actions[:2]
+    multi_step = CandidatePlan(
+        PlanType.EXPAND,
+        (first_action, later_action),
+        "synthetic.multistep",
+        state.turn,
+    )
+    result = CandidateRuntimeV2(
+        generators=_specs(_StaticGenerator((multi_step,)))
+    ).evaluate(state)
+    assert result.contains_action(first_action)
+    assert not result.contains_action(later_action)
+
+
 def test_v2_runtime_rejects_illegal_plan_and_malformed_generator() -> None:
     mountain_board = tuple(
         tuple(

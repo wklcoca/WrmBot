@@ -16,10 +16,14 @@ closed.
 
 Evaluation records retain separate counters for candidate coverage, legal
 actions, requested `PASS`, executed moves, model errors, candidate errors, and
-Executor fallback. A model error is never counted as a requested `PASS`.
+Executor fallback. A model error or Executor fallback is never counted as a
+clean requested `PASS`.
+Candidate coverage is defined by the plan's first executable action, because
+the executor commits only that step on the current turn; later route steps do
+not receive credit for the current teacher action.
 
-The synthetic fixtures cover opening, pre-contact, first-contact, defense, and
-termination. They contain no replay, label, player, checkpoint, or holdout
-payload. Any future real-data generation needs a new approved protocol and
-manifest; this draft must not be imported by BC-v1 training or online policy
-paths.
+The synthetic fixtures cover opening, pre-contact, a no-contact episode with
+only the canonical legal `PASS`, first-contact, defense, and termination.
+They contain no replay, label, player, checkpoint, or holdout payload. Any
+future real-data generation needs a new approved protocol and manifest; this
+draft must not be imported by BC-v1 training or online policy paths.

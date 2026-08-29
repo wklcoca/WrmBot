@@ -192,14 +192,19 @@ class CandidateRuntimeV2Result:
         return sha256(_canonical_bytes(payload)).hexdigest()
 
     def contains_action(self, action: PrimitiveAction) -> bool:
-        """Return whether a legal primitive action is represented."""
+        """Return whether a legal action can be executed on this frame.
+
+        A plan is executed one step at a time by ``PlanExecutor``.  Therefore
+        coverage is defined by ``first_action`` rather than by an action that
+        merely appears later in a multi-step plan.
+        """
 
         if action.is_pass:
             return any(
                 entry.plan.plan_type is PlanType.PASS for entry in self.entries
             )
         return any(
-            action in entry.plan.actions
+            entry.plan.first_action == action
             for entry in self.entries
             if entry.plan.plan_type is not PlanType.FREE_ACTION
         )

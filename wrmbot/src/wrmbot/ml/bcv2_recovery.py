@@ -12,6 +12,7 @@ import tempfile
 from typing import Any, Mapping
 
 import equinox as eqx
+import jax
 import numpy as np
 
 from .bcv2_model import BCV2Model, BCV2TrainingError, bcv2_parameter_sha256
@@ -19,6 +20,28 @@ from .bcv2_model import BCV2Model, BCV2TrainingError, bcv2_parameter_sha256
 
 BCV2_RECOVERY_SCHEMA = "bcv2-synthetic-recovery-v1"
 BCV2_RECOVERY_PROTOCOL_VERSION = 1
+
+# Keep this list in lock-step with ``bcv2_training._empty_aggregate``. A
+# recovery snapshot is only useful when all loss denominators and history
+# counters can be resumed without silently changing the epoch report.
+_ACCUMULATOR_KEYS = (
+    "candidate_numerator",
+    "candidate_denominator",
+    "action_numerator",
+    "action_denominator",
+    "value_numerator",
+    "value_denominator",
+    "event_numerator",
+    "event_denominator",
+    "home_risk_numerator",
+    "home_risk_denominator",
+    "optimizer_updates",
+    "history_teacher_frames",
+    "history_model_frames",
+)
+_ACCUMULATOR_INT_KEYS = frozenset(
+    {"optimizer_updates", "history_teacher_frames", "history_model_frames"}
+)
 
 
 class BCV2RecoveryError(BCV2TrainingError):
@@ -56,19 +79,21 @@ def _validate_counter(value: Any, name: str, *, allow_zero: bool = True) -> int:
 
 
 def _validate_accumulator(value: Mapping[str, Any] | None) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, Mapping):
+    if not isinstance(value, Mapping) or set(value) != set(_ACCUMULATOR_KEYS):
         raise BCV2RecoveryError("invalid_bcv2_recovery_accumulator")
     result: dict[str, Any] = {}
-    for key, item in value.items():
-        if not isinstance(key, str) or not key:
-            raise BCV2RecoveryError("invalid_bcv2_recovery_accumulator_key")
+    for key in _ACCUMULATOR_KEYS:
+        item = value[key]
+        if key in _ACCUMULATOR_INT_KEYS:
+            if type(item) is not int or item < 0:
+                raise BCV2RecoveryError("invalid_bcv2_recovery_accumulator_count")
+            result[key] = item
+            continue
         if type(item) not in (int, float) or not np.isfinite(float(item)):
             raise BCV2RecoveryError("non_finite_bcv2_recovery_accumulator")
         if float(item) < 0.0:
             raise BCV2RecoveryError("negative_bcv2_recovery_accumulator")
-        result[key] = float(item) if type(item) is float else item
+        result[key] = float(item)
     return result
 
 
@@ -85,6 +110,13 @@ def _validate_sha(value: Any, name: str) -> str:
 def _assert_regular_file(path: Path, error: str) -> None:
     if not path.is_file() or path.is_symlink():
         raise BCV2RecoveryError(error)
+
+
+def _finite_array_tree(value: Any) -> bool:
+    """Check serializable numeric leaves before accepting a recovery state."""
+
+    leaves = jax.tree_util.tree_leaves(eqx.filter(value, eqx.is_array))
+    return all(bool(np.all(np.isfinite(np.asarray(leaf)))) for leaf in leaves)
 
 
 def _optimizer_file_sha256(path: Path, error: str) -> str:
@@ -114,16 +146,20 @@ def write_bcv2_recovery(
 
     if not isinstance(model, BCV2Model):
         raise BCV2RecoveryError("invalid_bcv2_recovery_model")
+    if not _finite_array_tree(model) or not _finite_array_tree(optimizer_state):
+        raise BCV2RecoveryError("non_finite_bcv2_recovery_state")
     epoch = _validate_counter(epoch, "epoch")
     next_update = _validate_counter(next_update, "next_update")
     total_updates = _validate_counter(total_updates, "total_updates", allow_zero=False)
     global_step = _validate_counter(global_step, "global_step")
     if next_update > total_updates:
         raise BCV2RecoveryError("recovery_update_exceeds_total")
+    normalized_accumulator = _validate_accumulator(accumulator)
+    if normalized_accumulator["optimizer_updates"] != next_update:
+        raise BCV2RecoveryError("recovery_accumulator_update_mismatch")
     if global_step < next_update:
         raise BCV2RecoveryError("recovery_global_step_before_update")
     config_sha256 = _validate_sha(config_sha256, "config_sha256")
-    normalized_accumulator = _validate_accumulator(accumulator)
     target = Path(destination)
     if target.exists() or target.is_symlink():
         raise BCV2RecoveryError("recovery_destination_exists")
@@ -227,6 +263,9 @@ def load_bcv2_recovery(
     global_step = _validate_counter(metadata["global_step"], "global_step")
     if next_update > total_updates:
         raise BCV2RecoveryError("recovery_update_exceeds_total")
+    accumulator = _validate_accumulator(metadata["accumulator"])
+    if accumulator["optimizer_updates"] != next_update:
+        raise BCV2RecoveryError("recovery_accumulator_update_mismatch")
     if global_step < next_update:
         raise BCV2RecoveryError("recovery_global_step_before_update")
     if expected_epoch is not None and epoch != expected_epoch:
@@ -250,7 +289,6 @@ def load_bcv2_recovery(
         "holdout_open_attempts": 0,
     }:
         raise BCV2RecoveryError("recovery_asset_boundary_mismatch")
-    _validate_accumulator(metadata["accumulator"])
     model_name = metadata["model_file"]
     optimizer_name = metadata["optimizer_file"]
     if model_name != "model.eqx" or optimizer_name != "optimizer.eqx":
@@ -270,8 +308,11 @@ def load_bcv2_recovery(
         )
     except (OSError, ValueError, TypeError) as exc:
         raise BCV2RecoveryError("recovery_deserialize_failed") from exc
+    if not _finite_array_tree(model) or not _finite_array_tree(optimizer_state):
+        raise BCV2RecoveryError("non_finite_bcv2_recovery_state")
     if bcv2_parameter_sha256(model) != metadata["model_parameter_sha256"]:
         raise BCV2RecoveryError("recovery_model_parameter_hash_mismatch")
+    metadata["accumulator"] = accumulator
     return BCV2RecoveryResult(
         model=model,
         optimizer_state=optimizer_state,
