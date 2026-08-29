@@ -330,12 +330,15 @@ def test_comparison_first_move_delta_distinguishes_never_moved_sides_by_metrics(
     # first executed non-pass move; the per-side reports still expose which
     # side actually moved, so a silent one-sided mismatch is detectable.
     def _trace(name: str, *, executed_pass: bool) -> BCV2ClosedLoopTrace:
+        # teacher_pass is part of the shared observable envelope, so both
+        # traces declare the same teacher label and differ only in what the
+        # policy requested and executed.
         frames = tuple(
             BCV2ClosedLoopFrame(
                 turn=turn,
                 legal_nonpass_actions=1,
                 history_source=FeedbackSource.TEACHER,
-                teacher_pass=executed_pass,
+                teacher_pass=False,
                 requested_pass=executed_pass,
                 executed_pass=executed_pass,
             )
