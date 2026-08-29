@@ -70,6 +70,22 @@ class BCV1SequenceBatch:
     episode_start: Any
 
 
+# Runtime-only padding keeps the number of JAX/XLA temporal shapes bounded.
+# It is applied after the frozen sampler has produced a batch, so it is not
+# serialized into a sequence plan and cannot change sample selection or loss
+# denominators.
+BCV1_COMPILE_TIME_BUCKET = 256
+
+
+def compile_time_bucket(length: int) -> int:
+    """Return the stable runtime padding bucket for one sequence length."""
+
+    if type(length) is not int or length < 1:
+        raise ValueError("sequence length must be positive")
+    bucket = max(BCV1_COMPILE_TIME_BUCKET, TBPTT_STEPS)
+    return ((max(length, bucket) + bucket - 1) // bucket) * bucket
+
+
 def initial_belief_grid() -> Any:
     """Return an empty 14-channel belief before the first observation."""
 
@@ -467,6 +483,40 @@ def collate_bcv1_sequences(
         padded_rows("step_mask"),
         padded_rows("loss_mask"),
         padded_rows("episode_start"),
+    )
+
+
+def pad_bcv1_sequence_batch(
+    batch: BCV1SequenceBatch,
+    *,
+    pad_to_length: int,
+) -> BCV1SequenceBatch:
+    """Pad only the runtime time axis while preserving every mask and target."""
+
+    if type(pad_to_length) is not int or pad_to_length < 1:
+        raise TensorizationError("invalid_runtime_padding_length")
+    current = int(batch.step_mask.shape[1])
+    if pad_to_length < current:
+        raise TensorizationError("runtime_padding_length_too_small")
+
+    def pad(value: Any) -> Any:
+        if getattr(value, "ndim", 0) < 2 or int(value.shape[1]) != current:
+            raise TensorizationError("runtime_batch_time_axis_mismatch")
+        amount = pad_to_length - current
+        return jnp.pad(
+            value,
+            ((0, 0), (0, amount)) + ((0, 0),) * (value.ndim - 2),
+        )
+
+    return BCV1SequenceBatch(
+        BCBatch(
+            *(pad(getattr(batch.batch, field)) for field in BCBatch.__dataclass_fields__)
+        ),
+        pad(batch.belief_grid),
+        pad(batch.previous_action),
+        pad(batch.step_mask),
+        pad(batch.loss_mask),
+        pad(batch.episode_start),
     )
 
 

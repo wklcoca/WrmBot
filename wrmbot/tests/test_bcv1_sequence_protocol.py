@@ -25,6 +25,7 @@ from wrmbot.dataset import (
 from wrmbot.ml import (
     BCV1_SEQUENCE_SAMPLING_V2,
     BCV1Model,
+    TBPTT_STEPS,
     GenerationError,
     SequenceTrainingSampler,
     SequenceSamplingProtocol,
@@ -40,6 +41,11 @@ from wrmbot.ml import (
     resume_generation,
     stage_plan_generation,
     write_generation,
+)
+from wrmbot.ml.bcv1 import (
+    BCV1_COMPILE_TIME_BUCKET,
+    compile_time_bucket,
+    pad_bcv1_sequence_batch,
 )
 from wrmbot.ml.sequence import (
     OpeningSequenceTrainingSampler,
@@ -657,6 +663,30 @@ def test_17_short_episode_padding_never_repeats(length: int, expected: int) -> N
     assert batch.step_mask.shape[1] == expected
     assert int(jnp.sum(batch.step_mask)) == length
     assert int(jnp.sum(batch.loss_mask)) == length
+
+
+def test_runtime_compile_bucket_padding_is_mask_inert() -> None:
+    sequence = build_bcv1_sequence(
+        [_record(i, "compile-bucket", "averagejoe") for i in range(33)]
+    )
+    bucket = compile_time_bucket(sequence.length)
+    assert bucket == BCV1_COMPILE_TIME_BUCKET
+    batch = collate_bcv1_sequences([sequence], pad_to_multiple=TBPTT_STEPS)
+    batch = pad_bcv1_sequence_batch(batch, pad_to_length=bucket)
+    assert batch.step_mask.shape == (1, bucket)
+    assert int(jnp.sum(batch.step_mask)) == sequence.length
+    assert int(jnp.sum(batch.loss_mask)) == sequence.length
+    assert jnp.all(batch.step_mask[0, sequence.length:] == 0)
+    assert jnp.all(batch.loss_mask[0, sequence.length:] == 0)
+    assert jnp.all(batch.batch.free_action_target[0, sequence.length:] == 0)
+
+
+@pytest.mark.parametrize(
+    "length,expected",
+    ((1, 256), (256, 256), (257, 512), (511, 512), (512, 512)),
+)
+def test_compile_time_bucket_is_stable(length: int, expected: int) -> None:
+    assert compile_time_bucket(length) == expected
 
 
 def test_18_tbptt_forward_matches_full_and_detaches_chunk_gradient() -> None:

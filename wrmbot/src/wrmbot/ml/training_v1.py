@@ -60,13 +60,13 @@ class BCV1TrainingError(ValueError):
 
 
 def release_training_temporaries() -> None:
-    """Release host references and JAX executable caches at update boundaries.
+    """Release host references at update boundaries.
 
-    This is resource maintenance only: it runs after an update has been
-    materialized and cannot change model math, optimizer order, or RNG state.
+    Clearing JAX executable caches here would force recompilation of the next
+    variable-shaped batch. Runtime batch bucketing bounds those shapes while
+    retaining compiled programs across updates.
     """
 
-    jax.clear_caches()
     gc.collect()
 
 

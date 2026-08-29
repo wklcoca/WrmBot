@@ -23,6 +23,8 @@ from wrmbot.ml.bcv1 import (
     bcv1_forward_chunked,
     build_bcv1_sequence,
     collate_bcv1_sequences,
+    compile_time_bucket,
+    pad_bcv1_sequence_batch,
 )
 from wrmbot.ml.generation import GenerationError, initialize_run, resume_generation
 from wrmbot.ml.sequence import BCV1_SEQUENCE_SAMPLING_V2, canonical_json_bytes
@@ -60,6 +62,16 @@ FEATURES = (
 TRAIN_LENGTHS = (1, 31, 32, 33, 65)
 TRAIN_TARGET_STARTS = (0, 0, 1, 16, 32)
 VALIDATION_LENGTHS = (32, 33)
+
+
+def _runtime_compile_buckets(batches: Any) -> Any:
+    """Pad formal batches after sampling to a bounded set of JAX shapes."""
+
+    for batch in batches:
+        yield pad_bcv1_sequence_batch(
+            batch,
+            pad_to_length=compile_time_bucket(int(batch.step_mask.shape[1])),
+        )
 
 
 def _record(turn: int, replay_id: str, *, free_action: bool) -> dict[str, Any]:
@@ -1317,7 +1329,7 @@ def run_formal_training(
             model,
             optimizer,
             optimizer_state,
-            loaded.train_sampler.iter_batches(plan),
+            _runtime_compile_buckets(loaded.train_sampler.iter_batches(plan)),
             config,
             normalization=normalization,
             progress_callback=report_progress,
@@ -1332,7 +1344,9 @@ def run_formal_training(
         model, optimizer_state = execution.model, execution.optimizer_state
         validation = evaluate_bcv1_validation(
             model,
-            loaded.validation_reader.iter_batches(loaded.validation_plan),
+            _runtime_compile_buckets(
+                loaded.validation_reader.iter_batches(loaded.validation_plan)
+            ),
             config,
         )
         if validation["supervised_frames"] != 53_935:
